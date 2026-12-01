@@ -438,6 +438,12 @@ export function combo({ name, id, options = [], value = "", placeholder = "", fr
     }, s.create ? [icon("plus"), `${createLabel} «${s.create}»`] : s.o[1])) : h("div", { class: "combo-empty" }, "Nessuna voce"));
     list.hidden = false;
     input.setAttribute("aria-expanded", "true");
+    // se sotto non c'è spazio (in fondo a una finestra o al pannello) l'elenco si apre verso l'alto
+    const box = wrap.closest("dialog, .panel-body");
+    const lim = box ? box.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    const r = input.getBoundingClientRect();
+    const below = lim.bottom - r.bottom, above = r.top - lim.top;
+    list.classList.toggle("up", below < Math.min(260, list.scrollHeight + 12) && above > below);
   }
   async function pick(i) {
     const s = shown[i];

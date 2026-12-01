@@ -1,7 +1,7 @@
 // Editor specifici costruiti sopra quello generico, più le azioni comuni (timer, nuovo…).
 import { del, get, post, put } from "./api.js";
 import { attachmentsBox } from "./attachments.js";
-import { field, openEditor, readForm } from "./form.js";
+import { contactCombo, field, openEditor, readForm } from "./form.js";
 import { applyFont, fontButton, printFontStyle } from "./fonts.js";
 import { imagesOf, pasteImages } from "./paste.js";
 import { renderRich, toPlain } from "./richtext.js";
@@ -398,13 +398,21 @@ function linkedTasksBox(cons, onChange) {
 /** Passa attività (una, alcune o tutte le non chiuse) a un'altra consulenza, di solito di un altro consulente. */
 async function handOverActivities(cons, ids, what, saveFirst, done) {
   const [all, contacts] = await Promise.all([get("/api/consultations"), loadContacts(true)]);
-  const others = all.filter((c) => c.id !== cons.id && c.status !== "chiusa" && c.consultant_id !== cons.consultant_id)
-    .sort((a, b) => (b.customer_id === cons.customer_id) - (a.customer_id === cons.customer_id) || a.date_start.localeCompare(b.date_start));
-  const consultants = contacts.filter((c) => c.is_consultant && c.id !== cons.consultant_id);
+  // tutte le consulenze non chiuse (anche dello stesso consulente), in ordine di data; prima quelle dello stesso cliente
+  const open = all.filter((c) => c.id !== cons.id && c.status !== "chiusa").sort((a, b) => a.date_start.localeCompare(b.date_start));
+  const same = cons.customer_id ? open.filter((c) => c.customer_id === cons.customer_id) : [];
+  const rest = open.filter((c) => !same.includes(c));
   const hasTasks = ids === "open" && (cons.linked_tasks || []).some((t) => t.status !== "chiuso");
   const withTasks = h("input", { type: "checkbox", checked: true });
-  const newWho = h("select", { "aria-label": "Consulente" }, h("option", { value: "" }, "Scegli il consulente…"), consultants.map((c) => h("option", { value: c.id }, c.name)));
+  // il consulente della consulenza nuova: tutti i consulenti (anche uno nuovo, scrivendone il nome)
+  const newWho = contactCombo("handover_consultant", "", contacts, { consultant: true, id: "handover-consultant" });
+  newWho.querySelector("input[type=text]").setAttribute("aria-label", "Consulente");
   const newDate = h("input", { type: "date", value: cons.date_start, "aria-label": "Data" });
+  const row = (c) => h("li", { class: "item", onclick: () => go({ target_id: c.id }) },
+    h("div", { class: "main-col" }, h("div", { class: "t-title" }, `${c.consultant_name || "Consulente?"} · ${fmtDate(c.date_start, { weekday: true })}`),
+      h("div", { class: "meta" }, c.consultant_id === cons.consultant_id ? badge("stesso consulente") : null, customerChip(c),
+        c.title ? h("span", {}, c.title) : null, c.location ? h("span", {}, c.location) : null)),
+    h("span", { class: "small muted" }, "Passa qui"));
   const go = async (body) => {
     try {
       await saveFirst();
@@ -416,22 +424,23 @@ async function handOverActivities(cons, ids, what, saveFirst, done) {
   };
   const dlg = h("dialog", { "aria-label": "Passa a un altro consulente", style: { width: "min(620px, 94vw)" } },
     h("div", { class: "dialog-body stack" },
-      h("h2", {}, ids === "open" ? "Passa le attività non chiuse a un altro consulente" : `Passa «${what}» a un altro consulente`),
+      h("h2", {}, ids === "open" ? "Passa le attività non chiuse" : `Passa «${what}»`),
       h("p", { class: "hint" }, "Le attività lasciano questa consulenza e passano all'altra con il loro esito. Prima di spostarle la consulenza viene salvata."),
       hasTasks ? h("label", { class: "check" }, withTasks, "Passa anche i task collegati ancora aperti") : null,
       h("div", { class: "group-title" }, "In una consulenza già pianificata"),
-      others.length ? h("ul", { class: "list card", style: { maxHeight: "40vh", overflowY: "auto" } }, others.map((c) => h("li", { class: "item", onclick: () => go({ target_id: c.id }) },
-        h("div", { class: "main-col" }, h("div", { class: "t-title" }, `${c.consultant_name || "Consulente?"} · ${fmtDate(c.date_start, { weekday: true })}`),
-          h("div", { class: "meta" }, customerChip(c), c.title ? h("span", {}, c.title) : null, c.location ? h("span", {}, c.location) : null)),
-        h("span", { class: "small muted" }, "Passa qui"))))
-        : h("div", { class: "small muted" }, "Nessuna consulenza pianificata con altri consulenti."),
+      open.length ? h("div", { class: "stack", style: { gap: "8px", maxHeight: "42vh", overflowY: "auto" } },
+        same.length ? [h("div", { class: "small muted" }, "Dello stesso cliente"), h("ul", { class: "list card" }, same.map(row))] : null,
+        rest.length ? [same.length ? h("div", { class: "small muted" }, "Altre consulenze") : null, h("ul", { class: "list card" }, rest.map(row))] : null)
+        : h("div", { class: "small muted" }, "Nessuna altra consulenza pianificata."),
       h("div", { class: "group-title" }, "Oppure in una consulenza nuova"),
-      consultants.length ? h("div", { class: "row", style: { flexWrap: "wrap" } }, newWho, newDate,
-        h("button", { class: "btn btn-primary", type: "button", onclick: () => {
-          if (!newWho.value) { toast("Scegli il consulente", "error"); return; }
-          go({ new: { consultant_id: Number(newWho.value), date_start: newDate.value } });
-        } }, "Crea e passa"))
-        : h("div", { class: "small muted" }, "Non ci sono altri consulenti: aggiungili in Contatti con la spunta «Consulente».")),
+      h("div", { class: "handover-new" }, newWho, newDate,
+        h("button", { class: "btn btn-primary", type: "button", onclick: async () => {
+          await newWho.resolve?.();
+          const who = newWho.querySelector("input[type=hidden]").value;
+          if (!who) { toast("Scegli il consulente (o scrivi il nome di uno nuovo)", "error"); return; }
+          go({ new: { consultant_id: Number(who), date_start: newDate.value } });
+        } }, "Crea e passa")),
+      h("p", { class: "hint" }, "Nell'elenco dei consulenti ci sono i contatti con la spunta «Consulente»; scrivendo il nome di una persona nuova la aggiungi alla rubrica.")),
     h("div", { class: "dialog-foot" }, h("button", { class: "btn", type: "button", onclick: () => dlg.close() }, "Annulla")));
   dlg.addEventListener("close", () => dlg.remove());
   document.body.append(dlg);
