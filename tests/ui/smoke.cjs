@@ -399,6 +399,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
   await check("attività passate da un consulente a un altro", async () => {
     const [sara] = await api("GET", "/api/contacts?q=Neri");
     const luca = await api("POST", "/api/contacts", { first_name: "Luca", last_name: "Verdi", is_consultant: true });
+    await api("POST", "/api/consultations", { consultant_id: sara.id, date_start: "2027-10-12", title: "Tra 8 giorni" });
     const c = await api("POST", "/api/consultations", { consultant_id: sara.id, date_start: "2027-10-04", title: "Ottobre",
       activities: [{ title: "Alfa", outcome: "metà" }, { title: "Beta", done: true }, { title: "Gamma" }, { title: "Delta" }] });
     const open = async () => {
@@ -411,7 +412,9 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     const i = await page.$$eval(".subtask textarea.line:not(.outcome)", (els) => els.findIndex((e) => e.value === "Alfa"));
     await page.locator('.subtask button[title="Passa a un altro consulente"]').nth(i).click();
     await page.waitForSelector("dialog[open]");
-    await page.selectOption('dialog[open] select[aria-label="Consulente"]', String(luca.id));
+    // la consulenza dello stesso consulente (tra 8 giorni) compare tra quelle già pianificate
+    assert((await page.textContent("dialog[open]")).includes("stesso consulente"), "mancano le consulenze dello stesso consulente");
+    await page.click("#handover-consultant"); await page.fill("#handover-consultant", "Luca V"); await page.keyboard.press("Enter");
     await page.fill('dialog[open] input[aria-label="Data"]', "2027-10-06");
     await click("dialog[open] >> text=Crea e passa");
     let all = await api("GET", "/api/consultations");

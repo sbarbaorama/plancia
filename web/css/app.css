@@ -833,3 +833,6 @@ a.badge:hover { text-decoration: none; filter: brightness(.97); }
 .postit.mini .body { -webkit-line-clamp: 4; font-size: 12.5px; }
 .weather-chip .w-chip-place { color: var(--muted); font-weight: 500; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subtask-actions { display: inline-flex; gap: 2px; }
+.handover-new { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.handover-new input[type=date] { width: auto; }
+.combo-list.up { top: auto; bottom: calc(100% + 4px); }
