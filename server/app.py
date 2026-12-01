@@ -332,6 +332,11 @@ def r_cons_reopen(h, conn, q, ctx, cid):
     return ops.reopen_consultation(conn, _int(cid), ctx)
 
 
+@route("POST", r"/api/consultations/(\d+)/move_activities")
+def r_cons_move(h, conn, q, ctx, cid):
+    return ops.move_activities(conn, cid, h.body(), ctx)
+
+
 @route("POST", r"/api/consultations/(\d+)/duplicate")
 def r_cons_dup(h, conn, q, ctx, cid):
     return ops.duplicate_consultation(conn, _int(cid), _date(h.body(), "date_start"), ctx), 201

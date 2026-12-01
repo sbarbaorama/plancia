@@ -467,9 +467,11 @@ export function combo({ name, id, options = [], value = "", placeholder = "", fr
       active = Math.max(0, Math.min(shown.length - 1, active + (e.key === "ArrowDown" ? 1 : -1)));
       [...list.children].forEach((el, i) => el.classList.toggle("on", i === active));
       list.children[active]?.scrollIntoView({ block: "nearest" });
-    } else if (e.key === "Enter" && !list.hidden && (active >= 0 || shown.length === 1)) {
+    } else if (e.key === "Enter" && !list.hidden && shown.length) {
+      // Invio: la voce evidenziata, altrimenti la prima che corrisponde (o «Aggiungi» se è l'unica)
       e.preventDefault();
-      pick(active >= 0 ? active : 0);
+      const first = shown.findIndex((x) => x.o);
+      pick(active >= 0 ? active : first >= 0 ? first : 0);
     } else if (e.key === "Escape" && !list.hidden) {
       e.stopPropagation();
       close();

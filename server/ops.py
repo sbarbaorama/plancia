@@ -507,47 +507,57 @@ def _clean_note(note, current):
 
 
 def close_consultation(conn, cid, note, ctx=LOCAL):
-    """Chiude la giornata. Se c'è una regola, nasce la prossima consulenza; le attività non chiuse
-    passano alla prossima consulenza dello stesso consulente (nuova o già pianificata)."""
+    """Chiude la giornata.
+    - Se c'è una regola nasce la prossima consulenza dello stesso consulente (o si usa quella già prevista).
+    - Le attività non chiuse e i task collegati aperti passano alla prossima consulenza dello stesso
+      consulente oppure, se scelto («le attività non chiuse vanno a»), alla prossima di un altro consulente:
+      se quel consulente non ne ha una, gliela si crea."""
     with transaction(conn):
         cons = get_item(conn, "consultations", cid)
         conn.execute("UPDATE consultations SET status = 'chiusa', closing_note = ?, closed_at = ?, updated_at = ? WHERE id = ?",
                      (_clean_note(note, cons["closing_note"]), now_iso(), now_iso(), cons["id"]))
         crud.update_item(conn, "tasks", cons["task_id"], {"status": "chiuso"}, ctx)
-        target, created = None, False
+        # 1) la prossima consulenza dello stesso consulente
+        nxt, created = None, False
         if cons.get("next_id"):
             row = conn.execute("SELECT id FROM consultations WHERE id = ?", (cons["next_id"],)).fetchone()
-            target = get_item(conn, "consultations", row[0]) if row else None
+            nxt = get_item(conn, "consultations", row[0]) if row else None
         when = next_consultation_date(cons)
-        if target is None and when and cons.get("consultant_id"):
+        if nxt is None and when and cons.get("consultant_id"):
             row = conn.execute("SELECT id FROM consultations WHERE consultant_id = ? AND id != ? AND date_start = ?",
                                (cons["consultant_id"], cons["id"], when.isoformat())).fetchone()
-            target = get_item(conn, "consultations", row[0]) if row else None
-        if target is None and when:
+            nxt = get_item(conn, "consultations", row[0]) if row else None
+        if nxt is None and when:
             days = (date.fromisoformat(cons["date_end"]) - date.fromisoformat(cons["date_start"])).days if cons["date_end"] else 0
-            target = create_consultation(conn, {
-                "consultant_id": cons["consultant_id"], "customer_id": cons["customer_id"], "location": cons["location"],
+            nxt = create_consultation(conn, {
+                **_copy_fields(cons), "consultant_id": cons["consultant_id"],
                 "date_start": when.isoformat(), "date_end": (when + timedelta(days=days)).isoformat() if days else None,
-                "title": cons["title"], "project_id": cons["project_id"], "carry_open": bool(cons["carry_open"]),
+                "carry_open": bool(cons["carry_open"]), "carry_to_id": cons.get("carry_to_id"),
                 # «ogni 7 giorni» e «una volta al mese» continuano; la data precisa vale una volta sola
                 "next_mode": cons["next_mode"] if cons["next_mode"] in ("settimana", "mese") else "nessuna",
             }, ctx)
             created = True
-        if target is None and cons["carry_open"] and cons.get("consultant_id"):
-            row = conn.execute("""SELECT id FROM consultations WHERE consultant_id = ? AND id != ? AND status != 'chiusa'
-                                  AND (date_start > ? OR (date_start = ? AND id > ?)) ORDER BY date_start, id LIMIT 1""",
-                               (cons["consultant_id"], cons["id"], cons["date_start"], cons["date_start"], cons["id"])).fetchone()
-            target = get_item(conn, "consultations", row[0]) if row else None
-        carried = _carry_activities(conn, cons, target, ctx) if target and cons["carry_open"] else 0
-        moved = 0
-        if target and cons["carry_open"]:
-            # i task collegati ancora aperti passano alla consulenza successiva
+        if nxt is None and cons["carry_open"] and cons.get("consultant_id"):
+            nxt = _next_open_consultation(conn, cons["consultant_id"], cons)
+        if nxt:
+            conn.execute("UPDATE consultations SET next_id = ? WHERE id = ?", (nxt["id"], cons["id"]))
+        # 2) dove vanno le attività non chiuse
+        handed = None
+        dest = nxt
+        other = cons.get("carry_to_id")
+        if cons["carry_open"] and other and other != cons.get("consultant_id"):
+            handed = _next_open_consultation(conn, other, cons) or create_consultation(conn, {
+                **_copy_fields(cons), "consultant_id": other,
+                "date_start": (when or date.fromisoformat(cons["date_start"]) + timedelta(days=7)).isoformat()}, ctx)
+            dest = handed
+        carried = moved = 0
+        if dest and cons["carry_open"]:
+            carried = _carry_activities(conn, cons, dest, ctx)
             moved = conn.execute("UPDATE tasks SET linked_consultation_id = ?, updated_at = ? WHERE linked_consultation_id = ? AND status != 'chiuso'",
-                                 (target["id"], now_iso(), cons["id"])).rowcount
-        if target:
-            conn.execute("UPDATE consultations SET next_id = ? WHERE id = ?", (target["id"], cons["id"]))
+                                 (dest["id"], now_iso(), cons["id"])).rowcount
         out = get_item(conn, "consultations", cons["id"])
-        out["next"] = get_item(conn, "consultations", target["id"]) if target else None
+        out["next"] = get_item(conn, "consultations", nxt["id"]) if nxt else None
+        out["handed_to"] = get_item(conn, "consultations", handed["id"]) if handed else None
         out["next_created"] = created
         out["carried"] = carried
         out["moved_tasks"] = moved
@@ -574,6 +584,69 @@ def duplicate_consultation(conn, cid, new_start=None, ctx=LOCAL):
         "date_start": target.isoformat(), "date_end": (target + timedelta(days=days)).isoformat() if days else None,
         "title": cons["title"], "project_id": cons["project_id"], "activities": open_acts,
     }, ctx)
+
+
+def _copy_fields(cons):
+    """Cliente, luogo, progetto e titolo per una consulenza nata da un'altra."""
+    return {"customer_id": cons["customer_id"], "location": cons["location"], "project_id": cons["project_id"], "title": cons["title"]}
+
+
+def _next_open_consultation(conn, consultant_id, after):
+    """La prima consulenza non chiusa del consulente dopo quella indicata."""
+    row = conn.execute("""SELECT id FROM consultations WHERE consultant_id = ? AND id != ? AND status != 'chiusa'
+                          AND (date_start > ? OR (date_start = ? AND id > ?)) ORDER BY date_start, id LIMIT 1""",
+                       (consultant_id, after["id"], after["date_start"], after["date_start"], after["id"])).fetchone()
+    return get_item(conn, "consultations", row[0]) if row else None
+
+
+def move_activities(conn, cid, data, ctx=LOCAL):
+    """Passa delle attività (e, se chiesto, i task collegati ancora aperti) a un'altra consulenza,
+    di solito di un altro consulente. Le attività lasciano questa consulenza con il loro esito.
+    data: activity_ids (elenco, oppure "open" = tutte quelle non fatte), include_tasks,
+          target_id oppure new = {consultant_id, date_start}."""
+    if not isinstance(data, dict):
+        raise ValidationError("Dati non validi")
+    with transaction(conn):
+        src = get_item(conn, "consultations", cid, ctx)
+        if data.get("target_id"):
+            dst = get_item(conn, "consultations", as_int(data["target_id"], "Consulenza"), ctx)
+        elif isinstance(data.get("new"), dict):
+            new = data["new"]
+            if not new.get("consultant_id"):
+                raise ValidationError("Scegli il consulente")
+            dst = create_consultation(conn, {**_copy_fields(src), "consultant_id": as_int(new["consultant_id"], "Consulente"),
+                                             "date_start": new.get("date_start") or src["date_start"]}, ctx)
+        else:
+            raise ValidationError("Scegli dove passare le attività")
+        if dst["id"] == src["id"]:
+            raise ValidationError("Scegli un'altra consulenza")
+        if dst["status"] == "chiusa":
+            raise ValidationError("La consulenza scelta è chiusa: riaprila o scegline un'altra")
+        acts = list_subtasks(conn, src["task_id"])
+        ids = data.get("activity_ids")
+        if ids == "open":
+            chosen = [a for a in acts if not a["done"]]
+        elif isinstance(ids, list):
+            wanted = {as_int(i, "Attività") for i in ids}
+            chosen = [a for a in acts if a["id"] in wanted]
+            if len(chosen) != len(wanted):
+                raise ValidationError("Attività non trovata in questa consulenza")
+        else:
+            chosen = []
+        start = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM subtasks WHERE task_id = ?", (dst["task_id"],)).fetchone()[0]
+        now = now_iso()
+        for i, a in enumerate(chosen):
+            conn.execute("UPDATE subtasks SET task_id = ?, position = ?, updated_at = ? WHERE id = ?", (dst["task_id"], start + i, now, a["id"]))
+        tasks = 0
+        if data.get("include_tasks"):
+            tasks = conn.execute("UPDATE tasks SET linked_consultation_id = ?, updated_at = ? WHERE linked_consultation_id = ? AND status != 'chiuso'",
+                                 (dst["id"], now, src["id"])).rowcount
+        if not chosen and not tasks:
+            raise ValidationError("Nessuna attività da passare")
+        consultant = get_item(conn, "contacts", dst["consultant_id"]) if dst.get("consultant_id") else None
+        detail = f"{len(chosen)} attività" + (f" e {tasks} task" if tasks else "") + f" passate a {consultant['name'] if consultant else 'altra consulenza'}"
+        log(conn, ctx, "consultations", src["id"], "modificato", src.get("title") or "Consulenza", src.get("customer_id"), detail)
+        return {"moved": len(chosen), "tasks": tasks, "target": get_item(conn, "consultations", dst["id"])}
 
 
 def linked_tasks(conn, cid, ctx=LOCAL):

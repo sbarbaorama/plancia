@@ -832,3 +832,4 @@ a.badge:hover { text-decoration: none; filter: brightness(.97); }
 .postit.mini { min-height: 70px; padding: 10px; gap: 4px; font-size: 13px; }
 .postit.mini .body { -webkit-line-clamp: 4; font-size: 12.5px; }
 .weather-chip .w-chip-place { color: var(--muted); font-weight: 500; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subtask-actions { display: inline-flex; gap: 2px; }
