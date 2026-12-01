@@ -102,7 +102,12 @@ export function projectCombo(name, value, projects = [], id = `f-${name}`) {
 export function widget(name, spec, value, fk = {}) {
   const common = { name, id: `f-${name}` };
   if (spec.type === "fk" && spec.options === "customers") return customerCombo(name, value, fk.customers);
-  if (spec.type === "fk" && spec.options === "contacts") return contactCombo(name, value, fk.contacts, { consultant: name === "consultant_id" });
+  if (spec.type === "fk" && spec.options === "contacts") {
+    const consultant = name === "consultant_id" || name === "carry_to_id";
+    const w = contactCombo(name, value, fk.contacts, { consultant });
+    if (name === "carry_to_id") w.querySelector("input[type=text]").placeholder = "— lo stesso consulente";
+    return w;
+  }
   if (spec.type === "fk" && spec.options === "projects") return projectCombo(name, value, fk.projects);
   switch (spec.type) {
     case "company": return companyCombo(name, value, fk.companies);

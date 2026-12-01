@@ -284,6 +284,42 @@ class CrudTest(Base):
         self.assertFalse(d["weatherChip"])
         self.assertNotIn("news", [p["id"] for p in d["panels"]])
 
+    def test_activities_between_consultants(self):
+        sara = self.mk("contacts", name="Sara Neri", is_consultant=True)
+        luca = self.mk("contacts", name="Luca Bianchi", is_consultant=True)
+        c = ops.create_consultation(self.conn, {"consultant_id": sara["id"], "date_start": "2027-03-01", "location": "Trento",
+                                                "activities": [{"title": "A", "outcome": "a metà"}, {"title": "B", "done": True}, {"title": "C"}]})
+        acts = ops.list_subtasks(self.conn, c["task_id"])
+        # una sola attività a una nuova consulenza di Luca
+        r = ops.move_activities(self.conn, c["id"], {"activity_ids": [acts[0]["id"]], "new": {"consultant_id": luca["id"], "date_start": "2027-03-03"}})
+        self.assertEqual((r["moved"], r["target"]["consultant_name"], r["target"]["location"]), (1, "Luca Bianchi", "Trento"))
+        self.assertEqual([(s["title"], s["outcome"]) for s in ops.list_subtasks(self.conn, r["target"]["task_id"])], [("A", "a metà")])
+        self.assertEqual([s["title"] for s in ops.list_subtasks(self.conn, c["task_id"])], ["B", "C"])
+        # tutte le non chiuse (e i task collegati aperti) alla stessa consulenza di Luca
+        t = crud.create_item(self.conn, "tasks", {"title": "Ticket", "linked_consultation_id": c["id"]})
+        r2 = ops.move_activities(self.conn, c["id"], {"activity_ids": "open", "include_tasks": True, "target_id": r["target"]["id"]})
+        self.assertEqual((r2["moved"], r2["tasks"]), (1, 1))
+        self.assertEqual([s["title"] for s in ops.list_subtasks(self.conn, r["target"]["task_id"])], ["A", "C"])
+        self.assertEqual(crud.get_item(self.conn, "tasks", t["id"])["linked_consultation_id"], r["target"]["id"])
+        with self.assertRaises(crud.ValidationError):  # niente da passare
+            ops.move_activities(self.conn, c["id"], {"activity_ids": "open", "target_id": r["target"]["id"]})
+        with self.assertRaises(crud.ValidationError):  # stessa consulenza
+            ops.move_activities(self.conn, c["id"], {"activity_ids": "open", "target_id": c["id"]})
+        # alla chiusura: le non chiuse vanno a Luca, la prossima di Sara nasce lo stesso (vuota)
+        d = ops.create_consultation(self.conn, {"consultant_id": sara["id"], "date_start": "2027-04-05", "next_mode": "settimana",
+                                                "carry_to_id": luca["id"], "activities": [{"title": "X"}, {"title": "Y", "done": True}]})
+        res = ops.close_consultation(self.conn, d["id"], "")
+        self.assertEqual((res["next"]["consultant_name"], res["next"]["date_start"]), ("Sara Neri", "2027-04-12"))
+        self.assertEqual(res["handed_to"]["consultant_name"], "Luca Bianchi")
+        self.assertEqual(res["handed_to"]["date_start"], "2027-04-12")
+        self.assertEqual([s["title"] for s in ops.list_subtasks(self.conn, res["handed_to"]["task_id"])], ["X"])
+        self.assertEqual(ops.list_subtasks(self.conn, res["next"]["task_id"]), [])
+        self.assertEqual(res["carried"], 1)
+        # se Luca ha già una consulenza dopo, le attività vanno lì
+        e = ops.create_consultation(self.conn, {"consultant_id": sara["id"], "date_start": "2027-05-03", "carry_to_id": luca["id"], "activities": [{"title": "Z"}]})
+        lf = ops.create_consultation(self.conn, {"consultant_id": luca["id"], "date_start": "2027-05-20"})
+        self.assertEqual(ops.close_consultation(self.conn, e["id"], "")["handed_to"]["id"], lf["id"])
+
     def test_event_end_defaults_and_range(self):
         e = self.mk("events", title="Call", start=f"{TODAY.isoformat()}T10:00")
         self.assertEqual(e["end"], e["start"])

@@ -14,7 +14,7 @@ export const emit = (name, detail) => window.dispatchEvent(new CustomEvent(`plan
 const changed = () => emit("changed");
 
 // ------------------------------------------------------------------ sotto-task
-export function subtasksEditor(items = [], { outcome = true, placeholder = "Nuova attività…" } = {}) {
+export function subtasksEditor(items = [], { outcome = true, placeholder = "Nuova attività…", onHandOver = null } = {}) {
   const wrap = h("div", { class: "subtasks" });
   const rows = [];
   let dragging = null;
@@ -34,7 +34,10 @@ export function subtasksEditor(items = [], { outcome = true, placeholder = "Nuov
     const out = outcome ? autoGrow(h("textarea", { rows: 1, class: "line outcome", value: s.outcome || "", placeholder: "Esito / note (facoltativo)", maxlength: 2000, "aria-label": "Esito" })) : null;
     const grip = h("span", { class: "grip", title: "Trascina per spostare (oppure Alt+↑/↓ nel titolo)", "aria-hidden": "true" }, icon("grip"));
     const row = h("div", { class: "subtask" }, grip, done, title,
-      h("button", { class: "icon-btn", type: "button", "aria-label": "Togli", onclick: () => { row.remove(); rows.splice(rows.indexOf(ref), 1); } }, icon("x")), out);
+      h("span", { class: "subtask-actions" },
+        onHandOver && s.id ? h("button", { class: "icon-btn", type: "button", title: "Passa a un altro consulente", "aria-label": `Passa «${s.title}» a un altro consulente`,
+          onclick: () => onHandOver([s.id], s.title) }, icon("contatti")) : null,
+        h("button", { class: "icon-btn", type: "button", "aria-label": "Togli", onclick: () => { row.remove(); rows.splice(rows.indexOf(ref), 1); } }, icon("x"))), out);
     const ref = { id: s.id, done, title, out, row };
     rows.push(ref);
     // trascinamento solo dalla maniglia, così nei campi di testo si può selezionare
@@ -392,6 +395,49 @@ function linkedTasksBox(cons, onChange) {
   return box;
 }
 
+/** Passa attività (una, alcune o tutte le non chiuse) a un'altra consulenza, di solito di un altro consulente. */
+async function handOverActivities(cons, ids, what, saveFirst, done) {
+  const [all, contacts] = await Promise.all([get("/api/consultations"), loadContacts(true)]);
+  const others = all.filter((c) => c.id !== cons.id && c.status !== "chiusa" && c.consultant_id !== cons.consultant_id)
+    .sort((a, b) => (b.customer_id === cons.customer_id) - (a.customer_id === cons.customer_id) || a.date_start.localeCompare(b.date_start));
+  const consultants = contacts.filter((c) => c.is_consultant && c.id !== cons.consultant_id);
+  const hasTasks = ids === "open" && (cons.linked_tasks || []).some((t) => t.status !== "chiuso");
+  const withTasks = h("input", { type: "checkbox", checked: true });
+  const newWho = h("select", { "aria-label": "Consulente" }, h("option", { value: "" }, "Scegli il consulente…"), consultants.map((c) => h("option", { value: c.id }, c.name)));
+  const newDate = h("input", { type: "date", value: cons.date_start, "aria-label": "Data" });
+  const go = async (body) => {
+    try {
+      await saveFirst();
+      const r = await post(`/api/consultations/${cons.id}/move_activities`, { activity_ids: ids, include_tasks: hasTasks && withTasks.checked, ...body });
+      dlg.close();
+      toast(`${r.moved === 1 ? "1 attività passata" : `${r.moved} attività passate`}${r.tasks ? ` e ${r.tasks} task` : ""} a ${r.target.consultant_name} (${fmtDate(r.target.date_start, { weekday: true })})`, "ok", 6000);
+      done(r);
+    } catch (err) { showError(err); }
+  };
+  const dlg = h("dialog", { "aria-label": "Passa a un altro consulente", style: { width: "min(620px, 94vw)" } },
+    h("div", { class: "dialog-body stack" },
+      h("h2", {}, ids === "open" ? "Passa le attività non chiuse a un altro consulente" : `Passa «${what}» a un altro consulente`),
+      h("p", { class: "hint" }, "Le attività lasciano questa consulenza e passano all'altra con il loro esito. Prima di spostarle la consulenza viene salvata."),
+      hasTasks ? h("label", { class: "check" }, withTasks, "Passa anche i task collegati ancora aperti") : null,
+      h("div", { class: "group-title" }, "In una consulenza già pianificata"),
+      others.length ? h("ul", { class: "list card", style: { maxHeight: "40vh", overflowY: "auto" } }, others.map((c) => h("li", { class: "item", onclick: () => go({ target_id: c.id }) },
+        h("div", { class: "main-col" }, h("div", { class: "t-title" }, `${c.consultant_name || "Consulente?"} · ${fmtDate(c.date_start, { weekday: true })}`),
+          h("div", { class: "meta" }, customerChip(c), c.title ? h("span", {}, c.title) : null, c.location ? h("span", {}, c.location) : null)),
+        h("span", { class: "small muted" }, "Passa qui"))))
+        : h("div", { class: "small muted" }, "Nessuna consulenza pianificata con altri consulenti."),
+      h("div", { class: "group-title" }, "Oppure in una consulenza nuova"),
+      consultants.length ? h("div", { class: "row", style: { flexWrap: "wrap" } }, newWho, newDate,
+        h("button", { class: "btn btn-primary", type: "button", onclick: () => {
+          if (!newWho.value) { toast("Scegli il consulente", "error"); return; }
+          go({ new: { consultant_id: Number(newWho.value), date_start: newDate.value } });
+        } }, "Crea e passa"))
+        : h("div", { class: "small muted" }, "Non ci sono altri consulenti: aggiungili in Contatti con la spunta «Consulente».")),
+    h("div", { class: "dialog-foot" }, h("button", { class: "btn", type: "button", onclick: () => dlg.close() }, "Annulla")));
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
 // ------------------------------------------------------------------ consulenze
 export async function openConsultationEditor(cons, { prefill = {}, onSave = changed } = {}) {
   const isNew = !cons?.id;
@@ -404,7 +450,12 @@ export async function openConsultationEditor(cons, { prefill = {}, onSave = chan
     title: { type: "text", label: "Titolo" }, project_id: { type: "fk", label: "Progetto", options: "projects" },
     notes: { type: "longtext", label: "Note", options: "rich" },
   };
-  const acts = subtasksEditor(full?.activities || [], { placeholder: "Attività della giornata…" });
+  // passare attività a un altro consulente: prima si salva la consulenza, poi si spostano
+  let collectRef = null;
+  const handOver = (ids, what) => handOverActivities(full, ids, what, async () => {
+    await put(`/api/consultations/${cons.id}`, await collectRef());
+  }, (r) => { closePanel(); onSave(r.target); openConsultationEditor(cons, { onSave }); });
+  const acts = subtasksEditor(full?.activities || [], { placeholder: "Attività della giornata…", onHandOver: isNew ? null : handOver });
   const form = h("form", { class: "form" },
     h("div", { class: "row", style: { justifyContent: "flex-end", marginBottom: "-6px" } }, fontButton("consulenze")),
     h("div", { class: "form-row" }, field("consultant_id", fields.consultant_id, v.consultant_id, fk), field("customer_id", fields.customer_id, v.customer_id, fk)),
@@ -412,6 +463,8 @@ export async function openConsultationEditor(cons, { prefill = {}, onSave = chan
     h("div", { class: "form-row" }, field("date_start", fields.date_start, v.date_start, fk), field("date_end", fields.date_end, v.date_end, fk)),
     h("div", { class: "form-row" }, field("location", fields.location, v.location, fk), field("project_id", extraFields.project_id, v.project_id, fk)),
     h("div", { class: "field" }, h("span", { class: "small", style: { fontWeight: 600, color: "var(--muted)" } }, "Attività"), acts.node),
+    !isNew ? h("div", {}, h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "Passa tutte le attività non ancora fatte (e i task collegati aperti) a un altro consulente",
+      onclick: () => handOver("open", "") }, icon("contatti"), "Passa le attività non chiuse a un altro consulente…")) : null,
     !isNew ? linkedTasksBox(full, () => {}) : h("p", { class: "hint" }, "Dopo aver creato la consulenza potrai collegarle dei task già esistenti."),
     field("closing_note", fields.closing_note, v.closing_note, fk),
     field("notes", extraFields.notes, v.notes, fk),
@@ -419,8 +472,10 @@ export async function openConsultationEditor(cons, { prefill = {}, onSave = chan
       h("legend", { class: "small", style: { fontWeight: 600 } }, "Prossima consulenza"),
       h("div", { class: "form-row" }, field("next_mode", fields.next_mode, v.next_mode || "nessuna", fk), field("next_date", fields.next_date, v.next_date, fk)),
       field("carry_open", fields.carry_open, v.carry_open ?? 1, fk),
+      field("carry_to_id", fields.carry_to_id, v.carry_to_id, fk),
       h("p", { class: "hint" }, "Quando premi «Chiudi giornata» nasce la prossima consulenza con lo stesso consulente, cliente e luogo. "
-        + "Le attività non chiuse vengono copiate nella prossima consulenza del consulente (anche se l'hai già pianificata tu)."),
+        + "Le attività non chiuse vengono copiate nella prossima consulenza del consulente (anche se l'hai già pianificata tu), "
+        + "oppure, se scegli un altro consulente qui sopra, nella sua prossima consulenza: se non ne ha, gliene viene creata una."),
       !isNew && full.next_id ? h("a", { class: "small", href: `#/consulenze?id=${full.next_id}`, onclick: () => closePanel() }, "Apri la consulenza successiva") : null),
     !isNew ? attachmentsBox("consultations", cons.id) : null);
   const all = { ...fields, ...extraFields };
@@ -456,9 +511,12 @@ export async function openConsultationEditor(cons, { prefill = {}, onSave = chan
         : await post(`/api/consultations/${cons.id}/reopen`);
       if (action === "close") {
         const n = r?.next;
-        toast(n ? `Giornata chiusa. ${r.next_created ? "Creata la prossima consulenza" : "Prossima consulenza"}: ${fmtDate(n.date_start, { weekday: true })}`
-          + (r.carried ? ` · ${r.carried === 1 ? "1 attività riportata" : `${r.carried} attività riportate`}` : "")
-          + (r.moved_tasks ? ` · ${r.moved_tasks === 1 ? "1 task collegato spostato" : `${r.moved_tasks} task collegati spostati`}` : "") : "Giornata chiusa", "ok", 6000);
+        const parts = ["Giornata chiusa"];
+        if (n) parts.push(`${r.next_created ? "creata la prossima consulenza" : "prossima consulenza"}: ${fmtDate(n.date_start, { weekday: true })}`);
+        if (r?.handed_to) parts.push(`attività non chiuse a ${r.handed_to.consultant_name} (${fmtDate(r.handed_to.date_start, { weekday: true })})`);
+        if (r?.carried) parts.push(r.carried === 1 ? "1 attività riportata" : `${r.carried} attività riportate`);
+        if (r?.moved_tasks) parts.push(r.moved_tasks === 1 ? "1 task collegato spostato" : `${r.moved_tasks} task collegati spostati`);
+        toast(parts.join(" · "), "ok", 7000);
       } else toast("Riaperta", "ok");
       closePanel();
       onSave(r || saved);
@@ -474,6 +532,7 @@ export async function openConsultationEditor(cons, { prefill = {}, onSave = chan
       onSave(saved);
     } catch (err) { showError(err); }
   });
+  collectRef = collect;
   openPanel(isNew ? "Nuova consulenza" : "Consulenza", form);
 }
 

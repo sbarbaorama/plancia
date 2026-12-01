@@ -396,6 +396,53 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     await api("DELETE", "/api/prefs/home");
   });
 
+  await check("attività passate da un consulente a un altro", async () => {
+    const [sara] = await api("GET", "/api/contacts?q=Neri");
+    const luca = await api("POST", "/api/contacts", { first_name: "Luca", last_name: "Verdi", is_consultant: true });
+    const c = await api("POST", "/api/consultations", { consultant_id: sara.id, date_start: "2027-10-04", title: "Ottobre",
+      activities: [{ title: "Alfa", outcome: "metà" }, { title: "Beta", done: true }, { title: "Gamma" }, { title: "Delta" }] });
+    const open = async () => {
+      await go("#/consulenze");
+      await page.evaluate(async (id) => (await import("/js/editors.js")).openConsultationEditor({ id }), c.id);
+      await page.waitForSelector("#panel.open .subtask");
+    };
+    // una sola attività, in una consulenza nuova di Luca
+    await open();
+    const i = await page.$$eval(".subtask textarea.line:not(.outcome)", (els) => els.findIndex((e) => e.value === "Alfa"));
+    await page.locator('.subtask button[title="Passa a un altro consulente"]').nth(i).click();
+    await page.waitForSelector("dialog[open]");
+    await page.selectOption('dialog[open] select[aria-label="Consulente"]', String(luca.id));
+    await page.fill('dialog[open] input[aria-label="Data"]', "2027-10-06");
+    await click("dialog[open] >> text=Crea e passa");
+    let all = await api("GET", "/api/consultations");
+    const lc = all.find((x) => x.consultant_id === luca.id && x.date_start === "2027-10-06");
+    assert(lc, "consulenza di Luca non creata");
+    let lf = await api("GET", `/api/consultations/${lc.id}`);
+    assert(JSON.stringify(lf.activities.map((a) => [a.title, a.outcome])) === JSON.stringify([["Alfa", "metà"]]), JSON.stringify(lf.activities));
+    // tutte le non chiuse nella stessa consulenza di Luca
+    await page.waitForSelector("#panel.open .subtask");
+    await page.click("#panel >> text=Passa le attività non chiuse a un altro consulente…");
+    await page.waitForSelector("dialog[open]");
+    await click(`dialog[open] .item:has-text("Luca Verdi")`);
+    lf = await api("GET", `/api/consultations/${lc.id}`);
+    assert(JSON.stringify(lf.activities.map((a) => a.title)) === JSON.stringify(["Alfa", "Gamma", "Delta"]), JSON.stringify(lf.activities.map((a) => a.title)));
+    const src = await api("GET", `/api/consultations/${c.id}`);
+    assert(JSON.stringify(src.activities.map((a) => a.title)) === JSON.stringify(["Beta"]), "nella consulenza di Sara resta solo l'attività fatta");
+    // alla chiusura: le non chiuse vanno a Luca
+    const d = await api("POST", "/api/consultations", { consultant_id: sara.id, date_start: "2027-11-08", activities: [{ title: "Epsilon" }] });
+    await go("#/consulenze");
+    await page.evaluate(async (id) => (await import("/js/editors.js")).openConsultationEditor({ id }), d.id);
+    await page.waitForSelector("#panel.open #f-carry_to_id");
+    await page.click("#f-carry_to_id"); await page.fill("#f-carry_to_id", "Luca"); await page.keyboard.press("Enter");
+    await page.click('#panel button:has-text("Chiudi giornata")'); await page.waitForTimeout(900);
+    all = await api("GET", "/api/consultations");
+    const next = all.filter((x) => x.consultant_id === luca.id && x.date_start > "2027-11-08");
+    assert(next.length === 1, `consulenze di Luca dopo l'8 novembre: ${next.length}`);
+    const nf = await api("GET", `/api/consultations/${next[0].id}`);
+    assert(nf.activities.some((a) => a.title === "Epsilon"), "l'attività non è passata a Luca alla chiusura");
+    assert((await toasts()).some((t) => t.includes("attività non chiuse a Luca Verdi")), "manca l'avviso");
+  });
+
   await check("nessun errore JavaScript", async () => { assert(!errors.length, errors.join(" | ")); });
   await browser.close();
   console.log(JSON.stringify(results));
