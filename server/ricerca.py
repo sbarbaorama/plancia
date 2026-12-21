@@ -13,13 +13,13 @@ from . import crud
 from .schema import R
 
 log = logging.getLogger("plancia.ricerca")
-INDEX_VERSION = "1"
+INDEX_VERSION = "2"
 # numero fisso per tipo: rowid = numero * 1e9 + id (così si toglie una scheda dall'indice senza cercarla)
 KINDS = {
     "tasks": 1, "events": 2, "meetings": 3, "projects": 4, "customers": 5, "contacts": 6, "changes": 7,
     "deadlines": 8, "waiting_items": 9, "consultations": 10, "sticky_notes": 11, "procedures": 12,
     "inbox_items": 13, "checklist_templates": 14, "change_freezes": 15, "time_entries": 16, "attachments": 17,
-    "companies": 18,
+    "companies": 18, "consultant_orders": 19, "consultation_templates": 20,
 }
 STEP = 1_000_000_000
 EXTRA_KEYS = ("customer_code", "customer_name", "project_name", "consultant_name", "consultant_company", "company", "contact_name")

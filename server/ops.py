@@ -512,7 +512,7 @@ def next_consultation_date(cons):
     start = date.fromisoformat(cons["date_start"])
     mode = cons.get("next_mode") or "nessuna"
     if mode == "settimana":
-        return start + timedelta(days=7)
+        return start + timedelta(days=7 * max(1, int(cons.get("next_weeks") or 1)))
     if mode == "mese":
         return crud.add_interval(start, "mesi", 1)
     if mode == "data" and cons.get("next_date"):
@@ -567,8 +567,11 @@ def close_consultation(conn, cid, note, ctx=LOCAL):
                 **_copy_fields(cons), "consultant_id": cons["consultant_id"],
                 "date_start": when.isoformat(), "date_end": (when + timedelta(days=days)).isoformat() if days else None,
                 "carry_open": bool(cons["carry_open"]), "carry_to_id": cons.get("carry_to_id"),
-                # «ogni 7 giorni» e «una volta al mese» continuano; la data precisa vale una volta sola
+                # «ogni N settimane» e «una volta al mese» continuano; la data precisa vale una volta sola
                 "next_mode": cons["next_mode"] if cons["next_mode"] in ("settimana", "mese") else "nessuna",
+                "next_weeks": cons.get("next_weeks") or 1,
+                # ore a mano e ordine scelto a mano valgono per la prossima solo se era una giornata uguale
+                "hours": cons.get("hours") if not days else None, "order_id": cons.get("order_id"),
             }, ctx)
             created = True
         if nxt is None and cons["carry_open"] and cons.get("consultant_id"):
@@ -610,19 +613,116 @@ def reopen_consultation(conn, cid, ctx=LOCAL):
 def duplicate_consultation(conn, cid, new_start=None, ctx=LOCAL):
     cons = get_item(conn, "consultations", cid)
     start = date.fromisoformat(cons["date_start"])
-    target = new_start or start + timedelta(days=7)
+    target = new_start or start + timedelta(days=7 * (int(cons.get("next_weeks") or 1) if cons.get("next_mode") == "settimana" else 1))
     days = (date.fromisoformat(cons["date_end"]) - start).days if cons["date_end"] else 0
     open_acts = [{"title": s["title"]} for s in list_subtasks(conn, cons["task_id"]) if not s["done"]]
     return create_consultation(conn, {
         "consultant_id": cons["consultant_id"], "customer_id": cons["customer_id"], "location": cons["location"],
         "date_start": target.isoformat(), "date_end": (target + timedelta(days=days)).isoformat() if days else None,
         "title": cons["title"], "project_id": cons["project_id"], "activities": open_acts,
+        "next_mode": cons["next_mode"] if cons["next_mode"] in ("settimana", "mese") else "nessuna",
+        "next_weeks": cons.get("next_weeks") or 1, "template_id": cons.get("template_id"), "order_id": cons.get("order_id"),
+        "hours": cons.get("hours") if not days else None,
     }, ctx)
 
 
 def _copy_fields(cons):
     """Cliente, luogo, progetto e titolo per una consulenza nata da un'altra."""
-    return {"customer_id": cons["customer_id"], "location": cons["location"], "project_id": cons["project_id"], "title": cons["title"]}
+    return {"customer_id": cons["customer_id"], "location": cons["location"], "project_id": cons["project_id"], "title": cons["title"],
+            "template_id": cons.get("template_id")}
+
+
+def consultation_from_template(conn, template_id, start=None, end=None, extra=None, ctx=LOCAL):
+    """Nuova consulenza con i dati del modello (consulente, cliente, luogo, attività, ripetizione)."""
+    tpl = get_item(conn, "consultation_templates", as_int(template_id, "Modello"), ctx)
+    data = {
+        "consultant_id": tpl["consultant_id"], "customer_id": tpl["customer_id"], "project_id": tpl["project_id"],
+        "title": tpl["title"] or tpl["name"], "location": tpl["location"], "notes": tpl["notes"],
+        "activities": [{"title": a} for a in tpl["activities"] or []],
+        "next_mode": tpl["next_mode"], "next_weeks": tpl["next_weeks"] or 1, "template_id": tpl["id"],
+        "date_start": start or date.today().isoformat(), "date_end": end,
+    }
+    data.update({k: v for k, v in (extra or {}).items() if v not in (None, "")})
+    if not data.get("consultant_id"):
+        raise ValidationError("Il modello non ha un consulente: sceglilo nel modello")
+    return create_consultation(conn, data, ctx)
+
+
+def template_from_consultation(conn, cid, name=None, ctx=LOCAL):
+    """Salva come modello consulente, cliente, luogo, titolo, attività e ripetizione di una consulenza."""
+    cons = get_item(conn, "consultations", cid, ctx)
+    acts = [s["title"] for s in list_subtasks(conn, cons["task_id"])]
+    default = " · ".join(x for x in (cons.get("consultant_name"), cons.get("customer_code") or cons.get("customer_name")) if x) or "Consulenza"
+    tpl = crud.create_item(conn, "consultation_templates", {
+        "name": (name or "").strip() or default, "consultant_id": cons["consultant_id"], "customer_id": cons["customer_id"],
+        "project_id": cons["project_id"], "title": cons["title"] or "", "location": cons["location"] or "",
+        "activities": acts, "notes": cons.get("notes") or "",
+        "next_mode": cons["next_mode"] if cons["next_mode"] in ("settimana", "mese") else "nessuna",
+        "next_weeks": cons.get("next_weeks") or 1,
+    }, ctx)
+    conn.execute("UPDATE consultations SET template_id = ? WHERE id = ?", (tpl["id"], cons["id"]))
+    return tpl
+
+
+def _order_usage(order, consultations, today):
+    """Ore fatte (chiuse o già passate) e pianificate su un ordine, e quanto resta."""
+    mine = [c for c in consultations if c["order_effective_id"] == order["id"]]
+    done = sum(c["hours_effective"] or 0 for c in mine if c["status"] == "chiusa" or c["date_start"] <= today)
+    planned = sum(c["hours_effective"] or 0 for c in mine if not (c["status"] == "chiusa" or c["date_start"] <= today))
+    out = {"hours_done": round(done, 2), "hours_planned": round(planned, 2), "consultations": len(mine)}
+    rate = order.get("hourly_rate") or 0
+    if order["budget_kind"] == "euro":
+        total = order.get("amount_total") or 0
+        out["amount_done"] = round(done * rate, 2) if rate else None
+        out["amount_planned"] = round(planned * rate, 2) if rate else None
+        out["amount_residual"] = round(total - done * rate, 2) if rate else None
+        out["hours_total"] = round(total / rate, 2) if rate else None
+    else:
+        out["hours_total"] = order.get("hours_total")
+        out["amount_total_calc"] = round((order.get("hours_total") or 0) * rate, 2) if rate else None
+    total_h = out["hours_total"]
+    out["hours_residual"] = round(total_h - done, 2) if total_h is not None else None
+    out["hours_residual_after_planned"] = round(total_h - done - planned, 2) if total_h is not None else None
+    out["percent"] = round(100 * done / total_h, 1) if total_h else None
+    if order.get("date_to") and order["date_to"] < today:
+        out["state"] = "scaduto"
+    elif order.get("date_from") and order["date_from"] > today:
+        out["state"] = "futuro"
+    else:
+        out["state"] = "attivo"
+    return out
+
+
+def consultant_summary(conn, contact_id, today=None, ctx=LOCAL):
+    """Scheda del consulente: dati, ore fisse, ordini con ore usate e residuo, consulenze con le ore."""
+    today = (today or date.today()).isoformat()
+    contact = get_item(conn, "contacts", as_int(contact_id, "Consulente"), ctx)
+    cons = list_items(conn, "consultations", {"consultant_id": contact["id"]}, ctx)
+    orders = list_items(conn, "consultant_orders", {"consultant_id": contact["id"]}, ctx)
+    for o in orders:
+        o["usage"] = _order_usage(o, cons, today)
+    year = today[:4]
+    done = [c for c in cons if c["status"] == "chiusa" or c["date_start"] <= today]
+    return {
+        "contact": contact,
+        "hours_per_day": contact.get("hours_per_day") or 8,
+        "orders": orders,
+        "consultations": cons,
+        "templates": list_items(conn, "consultation_templates", {"consultant_id": contact["id"]}, ctx),
+        "totals": {
+            "hours_done": round(sum(c["hours_effective"] or 0 for c in done), 2),
+            "hours_done_year": round(sum(c["hours_effective"] or 0 for c in done if c["date_start"][:4] == year), 2),
+            "days_done_year": sum(c["days"] or 0 for c in done if c["date_start"][:4] == year),
+            "hours_planned": round(sum(c["hours_effective"] or 0 for c in cons if c not in done), 2),
+            "without_order": sum(1 for c in cons if not c["order_effective_id"]),
+        },
+    }
+
+
+def order_usage(conn, order_id, today=None, ctx=LOCAL):
+    order = get_item(conn, "consultant_orders", as_int(order_id, "Ordine"), ctx)
+    cons = list_items(conn, "consultations", {"consultant_id": order["consultant_id"]}, ctx)
+    return _order_usage(order, cons, (today or date.today()).isoformat())
 
 
 def _next_open_consultation(conn, consultant_id, after):

@@ -184,6 +184,15 @@ def _clean(conn, res, name, value):
         return value or "#2456d3"
     if kind == "steps":
         return _steps(value, label)
+    if kind == "lines":  # elenco di righe, anche vuoto
+        if value in (None, ""):
+            return "[]"
+        try:
+            return _steps(value, label)
+        except ValidationError:
+            if isinstance(value, (list, str)) and not any(str(x.get("text") if isinstance(x, dict) else x).strip() for x in (value.splitlines() if isinstance(value, str) else value)):
+                return "[]"
+            raise
     raise ValidationError(f"{label}: tipo sconosciuto")
 
 

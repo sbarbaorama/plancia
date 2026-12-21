@@ -130,6 +130,7 @@ export function widget(name, spec, value, fk = {}) {
     case "bool": return h("input", { ...common, type: "checkbox", checked: !!value });
     case "color": return h("input", { ...common, type: "color", value: value || "#2456d3" });
     case "email": return h("input", { ...common, type: "email", value: value ?? "", autocomplete: "off" });
+    case "lines":
     case "steps": return autoGrow(h("textarea", { ...common, rows: 6, value: Array.isArray(value) ? value.join("\n") : value || "", placeholder: "Un passo per riga" }));
     default: return h("input", { ...common, type: "text", value: value ?? "", maxlength: 300, autocomplete: "off" });
   }
@@ -152,7 +153,7 @@ export function readForm(form, fields) {
     if (spec.type === "bool") out[name] = el.checked;
     else if (spec.type === "fk") out[name] = el.value ? Number(el.value) : null;
     else if (spec.type === "int" || spec.type === "float") out[name] = el.value === "" ? null : Number(el.value);
-    else if (spec.type === "steps") out[name] = el.value.split("\n").map((s) => s.trim()).filter(Boolean);
+    else if (spec.type === "steps" || spec.type === "lines") out[name] = el.value.split("\n").map((s) => s.trim()).filter(Boolean);
     else out[name] = el.value;
   }
   return out;

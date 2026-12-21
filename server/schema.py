@@ -3,7 +3,8 @@
 Ogni scheda descrive campi modificabili, query di lettura, ordinamento, ricerca, colonna del cliente,
 visibilità nel team e layout del modulo di modifica. Aggiungere una sezione = aggiungere una scheda.
 
-Tipi di campo: text, company (testo scelto dall'elenco delle aziende), longtext, enum, fk, date, datetime, time, int, bool, email, color, steps.
+Tipi di campo: text, company (testo scelto dall'elenco delle aziende), longtext, enum, fk, date, datetime, time, int, float, bool, email,
+color, steps (elenco di righe, almeno una), lines (elenco di righe, anche vuoto).
 """
 from dataclasses import dataclass, field
 
@@ -24,6 +25,7 @@ ENUM_LABELS = {
     "verifica": "Verifica", "attiva": "Attiva", "fatta": "Fatta", "ricevuto": "Ricevuto", "annullato": "Annullato",
     "chiusa": "Chiusa", "giallo": "Giallo", "verde": "Verde", "blu": "Blu", "rosa": "Rosa", "viola": "Viola",
     "arancio": "Arancio", "settimana": "Ogni 7 giorni", "mese": "Una volta al mese", "data": "In una data precisa",
+    "ore": "Ore", "euro": "Importo in euro",
     "task": "Task", "consulenza": "Consulenza", "admin": "Amministratore", "membro": "Membro",
 }
 
@@ -54,6 +56,13 @@ class Resource:
     @property
     def table(self):
         return self.name
+
+
+# l'ordine del consulente che copre la data della consulenza (prima quello dello stesso cliente)
+ORDER_FOR = """(SELECT o.id FROM consultant_orders o WHERE o.consultant_id = cn.consultant_id
+        AND (o.date_from IS NULL OR o.date_from <= cn.date_start) AND (o.date_to IS NULL OR o.date_to >= cn.date_start)
+        AND (o.customer_id IS NULL OR cn.customer_id IS NULL OR o.customer_id = cn.customer_id)
+        ORDER BY o.customer_id IS NULL, o.date_from DESC, o.id LIMIT 1)"""
 
 
 def _att(entity, alias):
@@ -98,6 +107,7 @@ add(Resource(
         "customer_id": ("fk", "Cliente", "customers"), "role": ("text", "Ruolo", None),
         "email": ("email", "Email", None), "phone": ("text", "Telefono", None),
         "is_consultant": ("bool", "Consulente", None), "is_service_manager": ("bool", "Service manager", None),
+        "hours_per_day": ("float", "Ore per giornata di consulenza", (0.5, 24)),
         "notes": ("longtext", "Note", None),
     },
     title="name",
@@ -109,7 +119,8 @@ add(Resource(
         FROM contacts co LEFT JOIN customers cu ON cu.id = co.customer_id""",
     order="casefold(COALESCE(NULLIF(co.last_name, ''), co.first_name, co.name)), casefold(co.first_name)",
     search=("name", "first_name", "last_name", "company", "role", "email", "phone", "notes"), customer_col="co.customer_id",
-    form=[["first_name", "last_name"], ["company", "role"], ["customer_id"], ["email", "phone"], ["is_consultant", "is_service_manager"], ["notes"]],
+    form=[["first_name", "last_name"], ["company", "role"], ["customer_id"], ["email", "phone"], ["is_consultant", "is_service_manager"],
+          ["hours_per_day"], ["notes"]],
 ))
 
 add(Resource(
@@ -260,12 +271,21 @@ add(Resource(
         "next_date": ("date", "Data della prossima", None),
         "carry_open": ("bool", "Porta le attività non chiuse nella prossima consulenza", None),
         "carry_to_id": ("fk", "Le attività non chiuse vanno a", "contacts"),
+        "next_weeks": ("int", "Ogni quante settimane", (1, 8)),
+        "hours": ("float", "Ore", (0, 2000)),
+        "order_id": ("fk", "Ordine", "consultant_orders"),
+        "template_id": ("fk", "Modello", "consultation_templates"),
     },
     required=("date_start",),
     select=f"""SELECT cn.*, co.name AS consultant_name, co.company AS consultant_company,
         co.email AS consultant_email, co.phone AS consultant_phone,
         cu.name AS customer_name, cu.code AS customer_code,
         t.title AS title, t.project_id AS project_id, p.name AS project_name, t.notes AS notes,
+        workdays(cn.date_start, COALESCE(cn.date_end, cn.date_start)) AS days,
+        COALESCE(co.hours_per_day, 8) AS consultant_hours_per_day,
+        COALESCE(cn.hours, workdays(cn.date_start, COALESCE(cn.date_end, cn.date_start)) * COALESCE(co.hours_per_day, 8)) AS hours_effective,
+        COALESCE(cn.order_id, {ORDER_FOR}) AS order_effective_id,
+        (SELECT o.title FROM consultant_orders o WHERE o.id = COALESCE(cn.order_id, {ORDER_FOR})) AS order_title,
         (SELECT COUNT(*) FROM subtasks s WHERE s.task_id = cn.task_id) AS activities_total,
         (SELECT COUNT(*) FROM subtasks s WHERE s.task_id = cn.task_id AND s.done = 1) AS activities_done,
         {_att('consultations', 'cn')}
@@ -463,11 +483,56 @@ add(Resource(
 ))
 
 # Sezioni che possono avere allegati (e che il backup/import conosce).
+add(Resource(
+    "consultant_orders", "Ordine del consulente", "o",
+    fields={
+        "consultant_id": ("fk", "Consulente", "contacts"), "customer_id": ("fk", "Cliente (facoltativo)", "customers"),
+        "title": ("text", "Ordine / contratto", None),
+        "date_from": ("date", "Dal", None), "date_to": ("date", "Al", None),
+        "budget_kind": ("enum", "Budget", ("ore", "euro")),
+        "hours_total": ("float", "Ore dell'ordine", (0, 100000)),
+        "amount_total": ("float", "Totale dell'ordine (€)", (0, 100000000)),
+        "hourly_rate": ("float", "Tariffa oraria (€)", (0, 100000)),
+        "notes": ("longtext", "Note", None),
+    },
+    required=("consultant_id", "title"),
+    select=f"""SELECT o.*, co.name AS consultant_name, cu.name AS customer_name, cu.code AS customer_code,
+        {_att('consultant_orders', 'o')}
+        FROM consultant_orders o LEFT JOIN contacts co ON co.id = o.consultant_id
+        LEFT JOIN customers cu ON cu.id = o.customer_id""",
+    order="o.date_from DESC, o.id DESC", search=("title", "notes"), customer_col="o.customer_id",
+    date_col="o.date_from", date_end_col="COALESCE(o.date_to, '9999-12-31')",
+    form=[["title"], ["consultant_id", "customer_id"], ["date_from", "date_to"], ["budget_kind"],
+          ["hours_total", "amount_total", "hourly_rate"], ["notes"]],
+    defaults={"budget_kind": "ore"},
+))
+
+add(Resource(
+    "consultation_templates", "Modello di consulenza", "mt",
+    fields={
+        "name": ("text", "Nome del modello", None),
+        "consultant_id": ("fk", "Consulente", "contacts"), "customer_id": ("fk", "Cliente", "customers"),
+        "project_id": ("fk", "Progetto", "projects"),
+        "title": ("text", "Titolo della consulenza", None), "location": ("text", "Luogo", None),
+        "activities": ("lines", "Attività", None), "notes": ("longtext", "Note", "rich"),
+        "next_mode": ("enum", "Si ripete", ("nessuna", "settimana", "mese")),
+        "next_weeks": ("int", "Ogni quante settimane", (1, 8)),
+    },
+    required=("name",), title="name",
+    select="""SELECT mt.*, co.name AS consultant_name, cu.name AS customer_name, cu.code AS customer_code, p.name AS project_name
+        FROM consultation_templates mt LEFT JOIN contacts co ON co.id = mt.consultant_id
+        LEFT JOIN customers cu ON cu.id = mt.customer_id LEFT JOIN projects p ON p.id = mt.project_id""",
+    order="casefold(mt.name)", search=("name", "title", "location"), customer_col="mt.customer_id",
+    json_cols=("activities",), attachments=False,
+    defaults={"next_mode": "nessuna", "next_weeks": 1, "activities": "[]"},
+))
+
 ATTACHMENT_TYPES = tuple(n for n, r in R.items() if r.attachments)
 
 # Ordine di inserimento che rispetta le chiavi esterne.
 TABLE_ORDER = (
-    "users", "customers", "companies", "contacts", "projects", "events", "meetings", "tasks", "subtasks", "consultations",
+    "users", "customers", "companies", "contacts", "projects", "events", "meetings", "tasks", "subtasks",
+    "consultant_orders", "consultation_templates", "consultations",
     "changes", "change_freezes", "deadlines", "waiting_items", "inbox_items", "checklist_templates",
     "checklist_runs", "sticky_notes", "time_entries", "procedures",
 )

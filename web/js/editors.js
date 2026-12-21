@@ -1,6 +1,7 @@
 // Editor specifici costruiti sopra quello generico, più le azioni comuni (timer, nuovo…).
 import { del, get, post, put } from "./api.js";
 import { attachmentsBox } from "./attachments.js";
+import { readRepeat, repeatOptions, repeatValue } from "./consulenti.js";
 import { contactCombo, field, openEditor, readForm } from "./form.js";
 import { applyFont, fontButton, printFontStyle } from "./fonts.js";
 import { imagesOf, pasteImages } from "./paste.js";
@@ -465,11 +466,19 @@ export async function openConsultationEditor(cons, { prefill = {}, onSave = chan
     await put(`/api/consultations/${cons.id}`, await collectRef());
   }, (r) => { closePanel(); onSave(r.target); openConsultationEditor(cons, { onSave }); });
   const acts = subtasksEditor(full?.activities || [], { placeholder: "Attività della giornata…", onHandOver: isNew ? null : handOver });
+  // ore: giornate × ore fisse del consulente, oppure scritte a mano (mezza giornata, giornata non completa)
+  const repeatSel = h("select", { name: "_repeat", id: "f-_repeat" }, repeatOptions().map(([k, l]) => h("option", { value: k, selected: k === repeatValue(v) }, l)));
+  const orderSel = h("select", { name: "order_id", id: "f-order_id" }, h("option", { value: "" }, "Automatico (l'ordine che copre la data)"),
+    v.order_id ? h("option", { value: v.order_id, selected: true }, v.order_title || "Ordine scelto") : null);
+  const hoursHint = h("p", { class: "hint", style: { marginTop: "-6px" } });
+  let orders = null;
   const form = h("form", { class: "form" },
     h("div", { class: "row", style: { justifyContent: "flex-end", marginBottom: "-6px" } }, fontButton("consulenze")),
     h("div", { class: "form-row" }, field("consultant_id", fields.consultant_id, v.consultant_id, fk), field("customer_id", fields.customer_id, v.customer_id, fk)),
     field("title", extraFields.title, v.title || "", fk),
     h("div", { class: "form-row" }, field("date_start", fields.date_start, v.date_start, fk), field("date_end", fields.date_end, v.date_end, fk)),
+    h("div", { class: "form-row" }, field("hours", fields.hours, v.hours, fk), h("label", { class: "field", for: "f-order_id" }, "Ordine", orderSel)),
+    hoursHint,
     h("div", { class: "form-row" }, field("location", fields.location, v.location, fk), field("project_id", extraFields.project_id, v.project_id, fk)),
     h("div", { class: "field" }, h("span", { class: "small", style: { fontWeight: 600, color: "var(--muted)" } }, "Attività"), acts.node),
     !isNew ? h("div", {}, h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "Passa tutte le attività non ancora fatte (e i task collegati aperti) a un altro consulente",
@@ -479,7 +488,7 @@ export async function openConsultationEditor(cons, { prefill = {}, onSave = chan
     field("notes", extraFields.notes, v.notes, fk),
     h("fieldset", { class: "card card-pad next-cons" },
       h("legend", { class: "small", style: { fontWeight: 600 } }, "Prossima consulenza"),
-      h("div", { class: "form-row" }, field("next_mode", fields.next_mode, v.next_mode || "nessuna", fk), field("next_date", fields.next_date, v.next_date, fk)),
+      h("div", { class: "form-row" }, h("label", { class: "field", for: "f-_repeat" }, "Si ripete", repeatSel), field("next_date", fields.next_date, v.next_date, fk)),
       field("carry_open", fields.carry_open, v.carry_open ?? 1, fk),
       field("carry_to_id", fields.carry_to_id, v.carry_to_id, fk),
       h("p", { class: "hint" }, "Quando premi «Chiudi giornata» nasce la prossima consulenza con lo stesso consulente, cliente e luogo. "
@@ -488,10 +497,37 @@ export async function openConsultationEditor(cons, { prefill = {}, onSave = chan
       !isNew && full.next_id ? h("a", { class: "small", href: `#/consulenze?id=${full.next_id}`, onclick: () => closePanel() }, "Apri la consulenza successiva") : null),
     !isNew ? attachmentsBox("consultations", cons.id) : null);
   const all = { ...fields, ...extraFields };
-  const nextMode = form.elements.namedItem("next_mode");
-  const syncNext = () => { form.elements.namedItem("next_date").closest(".field").style.visibility = nextMode.value === "data" ? "" : "hidden"; };
-  nextMode.addEventListener("change", syncNext);
+  const syncNext = () => { form.elements.namedItem("next_date").closest(".field").style.visibility = repeatSel.value === "data" ? "" : "hidden"; };
+  repeatSel.addEventListener("change", syncNext);
   syncNext();
+  const workdays = (a, b) => {
+    if (!a) return 0;
+    let n = 0, all = 0;
+    for (let d = a; d <= (b && b >= a ? b : a) && all < 3700; d = addDays(d, 1), all++) { const wd = new Date(`${d}T12:00`).getDay(); if (wd > 0 && wd < 6) n++; }
+    return n || all;
+  };
+  let lastConsultant = null;
+  const syncHours = async () => {
+    const cid = form.elements.namedItem("consultant_id").value;
+    const person = contacts.find((c) => String(c.id) === String(cid));
+    const hpd = person?.hours_per_day || 8;
+    const days = workdays(form.elements.namedItem("date_start").value, form.elements.namedItem("date_end").value);
+    const hoursIn = form.elements.namedItem("hours");
+    hoursIn.placeholder = `${(days * hpd).toLocaleString("it-IT")} (automatico)`;
+    clear(hoursHint, `Automatico: ${days === 1 ? "1 giornata" : `${days} giornate`} × ${hpd.toLocaleString("it-IT")} h = ${(days * hpd).toLocaleString("it-IT")} h`,
+      person ? null : " (scegli il consulente)", ". Scrivi le ore solo per una mezza giornata o una giornata non completa. ",
+      person ? h("a", { href: `#/consulenze/consulente/${person.id}`, onclick: () => closePanel() }, "Scheda del consulente (ordini e residuo)") : null);
+    if (cid !== lastConsultant) {
+      lastConsultant = cid;
+      orders = cid ? await get(`/api/consultant_orders?consultant_id=${cid}`).catch(() => []) : [];
+      const keep = orderSel.value || (v.order_id ? String(v.order_id) : "");
+      clear(orderSel, h("option", { value: "" }, "Automatico (l'ordine che copre la data)"),
+        orders.map((o) => h("option", { value: o.id, selected: String(o.id) === keep }, `${o.title}${o.date_from || o.date_to ? ` (${o.date_from ? fmtDate(o.date_from, { year: true }) : "…"} – ${o.date_to ? fmtDate(o.date_to, { year: true }) : "…"})` : ""}`)));
+      if (!orders.length && cid) orderSel.options[0].textContent = "Nessun ordine per questo consulente";
+    }
+  };
+  form.addEventListener("change", (e) => { if (["consultant_id", "date_start", "date_end"].includes(e.target.name)) syncHours(); });
+  syncHours();
   applyFont(form, "consulenze");
   const pasted = pasteImages(form, "consultations", isNew ? null : cons.id);
   const foot = h("div", { class: "panel-foot" },
@@ -502,6 +538,13 @@ export async function openConsultationEditor(cons, { prefill = {}, onSave = chan
     !isNew ? h("button", { class: "icon-btn", type: "button", title: "Altre azioni", "aria-label": "Altre azioni", onclick: (e) => popMenu(e.currentTarget, [
       ["Stampa rapportino", "print", () => printConsultation(full)],
       ["Copia riepilogo per mail", "copy", () => copyText(consultationText(full))],
+      ["Salva come modello", "copy", async () => {
+        try {
+          await put(`/api/consultations/${cons.id}`, await collect());
+          const t = await post(`/api/consultations/${cons.id}/template`, {});
+          toast(`Modello salvato: «${t.name}». Lo trovi in Consulenze → Modelli e in «Nuova consulenza»`, "ok", 5000);
+        } catch (err) { showError(err); }
+      }],
       ["Duplica per la prossima settimana", "plus", async () => {
         try { const c = await post(`/api/consultations/${cons.id}/duplicate`); toast(`Creata per il ${fmtDate(c.date_start)}`, "ok"); closePanel(); onSave(c); } catch (err) { showError(err); }
       }],
@@ -512,7 +555,7 @@ export async function openConsultationEditor(cons, { prefill = {}, onSave = chan
     ]) }, icon("menu")) : null);
   form.append(foot);
   form.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } });
-  const collect = async () => { await resolveCombos(form); return { ...readForm(form, all), activities: acts.value() }; };
+  const collect = async () => { await resolveCombos(form); return { ...readForm(form, all), ...readRepeat(repeatSel.value), activities: acts.value() }; };
   async function saveThen(action) {
     try {
       const saved = await put(`/api/consultations/${cons.id}`, await collect());
