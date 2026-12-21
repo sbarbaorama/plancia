@@ -2,7 +2,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File install.ps1             installa, (ri)avvia e apre il browser
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Stop       ferma il server fino al prossimo riavvio del PC
-#   powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall  ferma il server e toglie l'avvio automatico
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall  ferma il server, toglie l'avvio automatico e l'icona sul Desktop
+#   powershell -ExecutionPolicy Bypass -File aggiorna.ps1            scarica l'ultima versione da GitHub e riavvia (i dati restano)
 #
 # Il server parte da solo quando entri in Windows e viene ricontrollato ogni 5 minuti: se si e' fermato
 # (errore, chiusura per sbaglio) riparte senza che tu debba fare niente. Lo fa un'attivita' pianificata
@@ -30,6 +31,8 @@ $StopFile = Join-Path $DataDir 'FERMO'
 $TaskName = 'Plancia'
 $StartupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'Plancia.lnk'
 $LocalLink = Join-Path $Root 'Avvia Plancia.lnk'
+# icona "Plancia" sul Desktop (anche se il Desktop e' dentro OneDrive): apre Plancia nel browser predefinito
+$DesktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Plancia.url'
 $Scheme = if ($Cert) { 'https' } else { 'http' }
 $Url = "${Scheme}://127.0.0.1:$Port"
 
@@ -64,7 +67,7 @@ if ($Uninstall) {
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
         Write-Host "Attivita' pianificata '$TaskName' rimossa."
     }
-    foreach ($link in @($StartupLink, $LocalLink)) {
+    foreach ($link in @($StartupLink, $LocalLink, $DesktopLink)) {
         if (Test-Path $link) { Remove-Item $link -Force; Write-Host "Rimosso: $link" }
     }
     if (Test-Path $StopFile) { Remove-Item $StopFile -Force }
@@ -144,6 +147,16 @@ foreach ($l in $links) {
     $lnk.IconLocation = "$pythonw,0"
     $lnk.Description = 'Plancia - server'
     $lnk.Save()
+}
+
+# icona sul Desktop: un collegamento web con l'icona di Plancia
+try {
+    $ico = Join-Path $Root 'web\icons\plancia.ico'
+    $content = @('[InternetShortcut]', "URL=$Url/#/oggi", "IconFile=$ico", 'IconIndex=0') -join "`r`n"
+    Set-Content -Path $DesktopLink -Value $content -Encoding Default
+    Write-Host "Icona sul Desktop: $DesktopLink"
+} catch {
+    Write-Host "Icona sul Desktop non creata ($($_.Exception.Message))." -ForegroundColor Yellow
 }
 
 # --- 4. (Ri)avvio: si ferma il server in esecuzione, cosi' dopo un aggiornamento parte la versione nuova
