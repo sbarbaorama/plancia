@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import mimetypes
+import os
 import re
 import socket
 import sqlite3
@@ -17,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import attachments, auth, avvio, backup, crud, esterni, importer, ops, ricorrenze, rubrica, versione
+from . import attachments, auth, avvio, backup, crud, esterni, importer, ops, outlook, ricorrenze, rubrica, versione
 from .crud import Forbidden, NotFound, ValidationError
 from .db import connect, open_db
 from .schema import R, public_schema
@@ -158,6 +159,7 @@ def r_settings(h, conn, q, ctx):
     for k in ops.SECRET_SETTINGS:
         s.pop(k, None)
     s["encryption_available"] = backup.cifratura.available()
+    s["outlook_available"] = os.name == "nt"
     return s
 
 
@@ -184,7 +186,12 @@ def r_settings_put(h, conn, q, ctx):
 
 @route("GET", r"/api/dashboard")
 def r_dashboard(h, conn, q, ctx):
-    return ops.dashboard(conn, date.today(), ctx)
+    d = ops.dashboard(conn, date.today(), ctx)
+    t = date.today().isoformat()
+    # appuntamenti di Outlook di oggi (quelli diventati consulenze ci sono già come consulenze)
+    d["outlook_today"] = [e for e in outlook.events_between(conn, t, t, ctx) if not e["consultation_id"] and not e["cancelled"]] \
+        if ops.get_settings(conn)["outlook_enabled"] else []
+    return d
 
 
 @route("GET", r"/api/plan")
@@ -323,6 +330,43 @@ def r_cons_move(h, conn, q, ctx, cid):
 @route("POST", r"/api/consultations/(\d+)/duplicate")
 def r_cons_dup(h, conn, q, ctx, cid):
     return ops.duplicate_consultation(conn, _int(cid), _date(h.body(), "date_start"), ctx), 201
+
+
+# calendario di Outlook classico
+@route("GET", r"/api/outlook/events")
+def r_outlook_events(h, conn, q, ctx):
+    today = date.today()
+    d_from = (_date(q, "from") or today).isoformat()
+    d_to = (_date(q, "to") or today).isoformat()
+    return outlook.events_between(conn, d_from, d_to, ctx)
+
+
+@route("POST", r"/api/outlook/sync")
+def r_outlook_sync(h, conn, q, ctx):
+    return outlook.sync(conn, h.cfg.db_path.parent, force=True)
+
+
+@route("POST", r"/api/outlook/import")
+def r_outlook_import(h, conn, q, ctx):
+    stats = outlook.import_payload(conn, h.body(), None, ctx)
+    ops.put_settings(conn, {"outlook_last_sync": crud.now_iso(), "outlook_last_error": None, "outlook_count": stats["events"]}, internal=True)
+    return {"ok": True, **stats}
+
+
+@route("POST", r"/api/outlook/events/(\d+)/consultation")
+def r_outlook_cons(h, conn, q, ctx, eid):
+    return outlook.create_consultation_for(conn, eid, h.body().get("template_id"), ctx), 201
+
+
+@route("POST", r"/api/outlook/events/(\d+)/link")
+def r_outlook_link(h, conn, q, ctx, eid):
+    return outlook.link_consultation(conn, eid, h.body().get("consultation_id"))
+
+
+@route("POST", r"/api/outlook/events/(\d+)/ignore")
+def r_outlook_ignore(h, conn, q, ctx, eid):
+    outlook.set_ignored(conn, eid, h.body().get("ignored", True) not in (False, 0, "0"))
+    return {"ok": True}
 
 
 @route("POST", r"/api/consultations/from_template")
@@ -869,6 +913,7 @@ def main(argv=None):
         log.warning("Plancia già in esecuzione sulla porta %s (oppure porta occupata)", args.port)
         raise SystemExit(0)
     start_backup_thread(db_path)
+    outlook.start_thread(db_path, connect)
     log.info("Plancia %s avviata su http://127.0.0.1:%s", VERSION, args.port)
     try:
         server.serve_forever()
