@@ -5,7 +5,7 @@ import {
   openTaskEditor, openWaitingEditor, startTimer,
 } from "./editors.js";
 import {
-  avatar, badge, checkButton, customerChip, dueClass, fmtDate, fmtDateTime, fmtDue, fmtMin, fmtTime, h, icon, isTeam, label,
+  badge, checkButton, customerChip, dueClass, fmtDate, fmtDateTime, fmtDue, fmtMin, fmtTime, h, icon, label,
   showError, todayISO, toast,
 } from "./ui.js";
 
@@ -40,7 +40,6 @@ export function taskRow(t, { onChange = changed, customer = true, extra = null }
         t.linked_consultation_id ? h("a", { class: "badge accent", href: `#/consulenze?id=${t.linked_consultation_id}`, title: "Apri la consulenza", onclick: (e) => e.stopPropagation() },
           `Consulenza ${fmtDate(t.linked_consultation_date)}${t.linked_consultant_name ? ` · ${t.linked_consultant_name}` : ""}`) : null,
         extra)),
-    isTeam() && t.assignee_name ? avatar(t.assignee_name) : null,
     h("div", { class: `side-col ${dueClass(t.due_date, done)}` }, done ? fmtDate(t.closed_at) : fmtDue(t.due_date)),
     t.kind !== "consulenza" ? h("button", { class: `icon-btn hover-btn${t.linked_consultation_id ? " on" : ""}`, type: "button",
       title: t.linked_consultation_id ? "Cambia o togli la consulenza collegata" : "Collega a una consulenza", "aria-label": `Collega ${t.title} a una consulenza`,

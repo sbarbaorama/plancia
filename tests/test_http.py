@@ -10,11 +10,10 @@ from server import app
 
 
 class ServerCase(unittest.TestCase):
-    team = False
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
-        cfg = app.Config(self.dir / "data" / "plancia.db", Path(__file__).resolve().parent.parent / "web", team=self.team, port=0)
+        cfg = app.Config(self.dir / "data" / "plancia.db", Path(__file__).resolve().parent.parent / "web", port=0)
         self.server = app.make_server(cfg)
         cfg.port = self.server.server_address[1]
         self.port = cfg.port
@@ -109,33 +108,6 @@ class PersonalTest(ServerCase):
         s, body = self.req("GET", "/")
         self.assertEqual(s, 200)
         self.assertIn(b"Plancia", body)
-
-
-class TeamHttpTest(ServerCase):
-    team = True
-
-    def test_login_flow(self):
-        s, sess = self.req("GET", "/api/session")
-        self.assertTrue(sess["needs_setup"])
-        s, _ = self.req("GET", "/api/tasks")
-        self.assertEqual(s, 401)
-        s, _ = self.req("POST", "/api/auth/setup", {"name": "Anna", "username": "anna", "password": "corta"})
-        self.assertEqual(s, 400)
-        s, _ = self.req("POST", "/api/auth/setup", {"name": "Anna", "username": "anna", "password": "password-lunga-1"})
-        self.assertEqual(s, 200)
-        s, _ = self.req("GET", "/api/tasks")
-        self.assertEqual(s, 200)
-        s, u = self.req("POST", "/api/users", {"name": "Bruno", "username": "bruno", "password": "password-lunga-2"})
-        self.assertEqual(s, 201)
-        self.req("POST", "/api/auth/logout")
-        s, _ = self.req("GET", "/api/tasks")
-        self.assertEqual(s, 401)
-        s, _ = self.req("POST", "/api/auth/login", {"username": "bruno", "password": "password-lunga-2"})
-        self.assertEqual(s, 200)
-        s, _ = self.req("PUT", "/api/settings", {"theme": "scuro"})
-        self.assertEqual(s, 403)
-        s, sess = self.req("GET", "/api/session")
-        self.assertEqual(sess["user"]["username"], "bruno")
 
 
 if __name__ == "__main__":

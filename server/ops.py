@@ -21,7 +21,6 @@ SETTINGS_DEFAULTS = {
     "day_start": "08:30",
     "day_end": "17:30",
     "notifications": 1,
-    "legacy_db_path": "",
     "home_extras": 1,            # meteo e notizie nella pagina Oggi
     "weather_place": None,       # {"name", "region", "country", "lat", "lon"}
     "news_topics": [],           # interessi: ognuno è una ricerca su Google News
@@ -31,7 +30,7 @@ SETTINGS_DEFAULTS = {
 }
 THEMES = ("auto", "chiaro", "scuro", "salvia", "lavanda", "sabbia", "cobalto", "corallo", "smeraldo")
 PUBLIC_SETTINGS = ("backup_dir", "retention_days", "theme", "density", "work_hours", "day_start", "day_end",
-                   "notifications", "legacy_db_path", "home_extras", "weather_place", "news_topics", "news_feeds")
+                   "notifications", "home_extras", "weather_place", "news_topics", "news_feeds")
 JSON_SETTINGS = ("weather_place", "news_topics", "news_feeds")
 
 
@@ -80,6 +79,34 @@ def _clean_feeds(value):
             raise ValidationError(f"Indirizzo del feed non valido: {url[:80]}")
         out.append({"name": str(f.get("name") or "").strip()[:80], "url": url})
     return out
+
+
+# ---------------------------------------------------------------- comandi dei post-it → Procedure
+
+def move_note_commands(conn):
+    """I post-it con un «Comando» diventano procedure (categoria «Comandi», il comando in un blocco di codice).
+    Il post-it resta se ha altro testo o allegati; se conteneva solo il comando viene tolto. Restituisce quante."""
+    from html import escape
+    rows = [dict(r) for r in conn.execute("SELECT * FROM sticky_notes WHERE TRIM(COALESCE(command, '')) != ''")]
+    for n in rows:
+        text = (n.get("body") or "").strip()
+        first = text.split("\n")[0].strip() if text else ""
+        title = (n.get("title") or first or n["command"].strip().split("\n")[0])[:300]
+        body = "".join(f"<p>{escape(p).replace(chr(10), '<br>')}</p>" for p in text.split("\n\n") if p.strip())
+        body += f"<pre>{escape(n['command'].rstrip())}</pre>"
+        with transaction(conn):
+            now = now_iso()
+            cur = conn.execute(
+                "INSERT INTO procedures (title, category, tags, body, customer_id, pinned, owner_id, visibility, created_at, updated_at) "
+                "VALUES (?, 'Comandi', '', ?, ?, ?, ?, 'team', ?, ?)",
+                (title, body, n.get("customer_id"), n.get("pinned") or 0, n.get("owner_id"), n.get("created_at") or now, now))
+            has_att = conn.execute("SELECT 1 FROM attachments WHERE entity_type = 'sticky_notes' AND entity_id = ?", (n["id"],)).fetchone()
+            if text or has_att:
+                conn.execute("UPDATE sticky_notes SET command = '', updated_at = ? WHERE id = ?", (now, n["id"]))
+            else:
+                conn.execute("DELETE FROM sticky_notes WHERE id = ?", (n["id"],))
+            log(conn, LOCAL, "procedures", cur.lastrowid, "creato", title, n.get("customer_id"), "Comando spostato da un post-it")
+    return len(rows)
 
 
 # ---------------------------------------------------------------- pagina Oggi personalizzata (per utente)
@@ -184,7 +211,7 @@ def put_settings(conn, data, internal=False):
             value = json.dumps(list(dict.fromkeys(str(t).strip()[:80] for t in value if str(t).strip())), ensure_ascii=False)
         elif key == "news_feeds":
             value = json.dumps(_clean_feeds(value), ensure_ascii=False)
-        elif key in ("backup_dir", "legacy_db_path"):
+        elif key == "backup_dir":
             value = str(value or "").strip()
         clean[key] = value
     with transaction(conn):
@@ -663,9 +690,7 @@ def delete_consultation(conn, cid, ctx=LOCAL):
 # ---------------------------------------------------------------- pianificazione della giornata
 
 def _my_tasks_clause(ctx):
-    if not ctx.team:
-        return "1=1", []
-    return "(t.assignee_id = ? OR (t.assignee_id IS NULL AND t.owner_id = ?))", [ctx.user_id, ctx.user_id]
+    return "1=1", []
 
 
 def _tasks(conn, where, params, ctx, order=None):
@@ -776,7 +801,7 @@ def fmt_min(m):
 # ---------------------------------------------------------------- ore (timer e registrazioni)
 
 def running_timer(conn, ctx=LOCAL):
-    rows = list_items(conn, "time_entries", {"running": "1"}, crud.Ctx(ctx.user_id, False, True))
+    rows = list_items(conn, "time_entries", {"running": "1"}, ctx)
     return rows[0] if rows else None
 
 
@@ -814,9 +839,6 @@ def stop_timer(conn, ctx=LOCAL, quiet=False):
 
 def time_summary(conn, start: date, end: date, ctx=LOCAL, user="me"):
     where, params = ["te.date >= ?", "te.date <= ?"], [start.isoformat(), end.isoformat()]
-    if not (ctx.is_admin and user == "all"):
-        where.append("te.user_id = ?")
-        params.append(ctx.user_id)
     rows = [dict(r) for r in conn.execute(
         f"""SELECT te.*, t.title AS task_title, cu.name AS customer_name, cu.code AS customer_code,
             p.name AS project_name, u.name AS user_name
@@ -922,8 +944,7 @@ def dashboard(conn, today: date, ctx=LOCAL):
             R["changes"].select + " WHERE ch.outcome = 'pianificata' AND substr(ch.planned_at,1,10) >= ? AND substr(ch.planned_at,1,10) <= ?"
             + and_(vis_c) + " ORDER BY ch.planned_at, ch.id", [t, week] + vp_c)],
         "recent_meetings": list_items(conn, "meetings", {"status": "attiva", "limit": 5}, ctx),
-        "inbox_count": conn.execute("SELECT COUNT(*) FROM inbox_items WHERE processed_at IS NULL AND (? = 0 OR owner_id = ?)",
-                                    (1 if ctx.team else 0, ctx.user_id)).fetchone()[0],
+        "inbox_count": conn.execute("SELECT COUNT(*) FROM inbox_items WHERE processed_at IS NULL").fetchone()[0],
         "minutes_today": day_min, "minutes_week": week_min,
         "timer": running_timer(conn, ctx),
         "last_backup": last, "last_backup_error": settings["last_backup_error"], "backup_stale": stale,
@@ -944,7 +965,7 @@ def customer_cockpit(conn, cid, today: date, ctx=LOCAL):
     feed = [dict(r) for r in conn.execute(
         """SELECT l.*, u.name AS user_name FROM activity_log l LEFT JOIN users u ON u.id = l.user_id
            WHERE l.customer_id = ? ORDER BY l.at DESC, l.id DESC LIMIT 40""", (c,))]
-    hours = time_summary(conn, month_start, today, ctx, user="all" if ctx.is_admin else "me")
+    hours = time_summary(conn, month_start, today, ctx, user="all")
     entries = [e for e in hours["entries"] if e["customer_id"] == c]
     by_project = {}
     for e in entries:
@@ -988,7 +1009,7 @@ def weekly_report(conn, start: date, end: date, customer_id=None, ctx=LOCAL):
                                                "to": (end + timedelta(days=30)).isoformat()}, ctx)
     meetings = list_items(conn, "meetings", {**f, "from": s, "to": e}, ctx)
     consultations = list_items(conn, "consultations", {**f, "from": s, "to": e}, ctx)
-    hours = time_summary(conn, start, end, ctx, user="all" if ctx.is_admin else "me")
+    hours = time_summary(conn, start, end, ctx, user="all")
     minutes = sum(x["minutes"] for x in hours["entries"] if not customer_id or x["customer_id"] == int(customer_id))
     r = {"from": s, "to": e, "changes": changes, "closed_tasks": closed, "waits": waits, "deadlines": deadlines,
          "meetings": meetings, "consultations": consultations, "minutes": minutes}

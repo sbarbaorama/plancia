@@ -1,4 +1,4 @@
-// Impostazioni: aspetto, giornata, notifiche, backup, dati, import da Activity Desk, team.
+// Impostazioni: aspetto, pagina Oggi, carattere, giornata, notifiche, aziende, backup, dati, meteo e notizie.
 import { del, get, post, put } from "../api.js";
 import { BASE_THEMES, THEMES, applyTheme, previewTheme } from "../app.js";
 import { extrasSettings } from "../esterni.js";
@@ -6,7 +6,7 @@ import { homeSettingsCard } from "../home.js";
 import { FONT_AREAS, fontControls } from "../fonts.js";
 import { openEditor } from "../form.js";
 import {
-  avatar, badge, card, clear, closePanel, combo, confirmDialog, fmtDate, h, icon, invalidate, isAdmin, isTeam, label, loadUsers, me,
+  badge, card, clear, closePanel, combo, confirmDialog, fmtDate, h, icon, invalidate,
   onSubmitOnce, openPanel, pageHead, select, showError, store, toast,
 } from "../ui.js";
 
@@ -18,7 +18,6 @@ export async function render(root, ctx) {
   const save = async (data, msg = "Impostazioni salvate") => {
     try { store.settings = await put("/api/settings", data); applyTheme(store.settings); toast(msg, "ok"); } catch (err) { showError(err); }
   };
-  const admin = isAdmin();
 
   // tema: passando col mouse (o con Tab) si vede l'anteprima, il clic lo sceglie
   const restore = () => applyTheme(store.settings, false);
@@ -75,7 +74,7 @@ export async function render(root, ctx) {
       const data = JSON.parse(await f.text());
       const r = await post("/api/import", data);
       toast(`Import completato: ${r.counts.tasks || 0} task, ${r.counts.customers || 0} clienti`, "ok", 5000);
-      invalidate("customers", "projects", "contacts", "users");
+      invalidate("customers", "projects", "contacts");
     } catch (err) { showError(err); }
   } });
   const data = card("Dati", h("div", { class: "card-body stack" },
@@ -84,82 +83,20 @@ export async function render(root, ctx) {
       h("a", { class: "btn", href: "/api/export" }, icon("download"), "Esporta JSON"),
       h("button", { class: "btn", type: "button", onclick: () => fileIn.click() }, icon("upload"), "Importa JSON…"), fileIn)));
 
-  const pathIn = h("input", { value: s.legacy_db_path || s.legacy_default, placeholder: "C:\\Users\\…\\activity_desk\\data\\activity_desk.db", class: "mono" });
-  const legacy = card("Importa da Activity Desk", h("div", { class: "card-body stack" },
-    h("p", {}, "Copia in Plancia tutti i dati della vecchia app (clienti, task, verbali, consulenze, modifiche, scadenze, attese, note, checklist, allegati). Il database di Activity Desk viene solo letto: la vecchia app resta com'è."),
-    h("p", { class: "small muted" }, "Gli incidenti non vengono importati: i task collegati a un incidente prendono il suo cliente e ne riportano il titolo nelle note."),
-    h("label", { class: "field" }, "Database di Activity Desk", pathIn),
-    h("div", { class: "row" }, h("button", { class: "btn btn-primary", type: "button", onclick: async () => {
-      let replace = false;
-      if (s.has_data) {
-        if (!(await confirmDialog("Plancia contiene già dei dati: l'import li SOSTITUISCE.", { confirm: "Sostituisci", detail: "Prima viene fatto un backup dei dati attuali." }))) return;
-        replace = true;
-      }
-      try {
-        const r = await post("/api/legacy/import", { path: pathIn.value.trim(), replace });
-        const c = r.counts;
-        toast(`Importati: ${c.tasks} task, ${c.customers} clienti, ${c.meetings} verbali, ${c.attachments} allegati`, "ok", 7000);
-        invalidate("customers", "projects", "contacts");
-        reload();
-      } catch (err) { showError(err); }
-    } }, "Importa"), s.has_data ? h("span", { class: "small muted" }, "Plancia contiene già dei dati") : null)));
-
-  let team;
-  if (isTeam()) {
-    const users = await loadUsers(true);
-    team = card("Team", h("div", { class: "card-body stack" },
-      h("ul", { class: "list compact-list" }, users.map((u) => h("li", { class: "item" }, avatar(u.name, u.color),
-        h("div", { class: "main-col" }, h("b", {}, u.name), h("div", { class: "meta" }, h("span", { class: "mono" }, u.username), badge(label(u.role), u.role === "admin" ? "info" : ""), !u.active ? badge("disattivato", "warn") : null)),
-        admin || u.id === me().id ? h("button", { class: "btn btn-sm", type: "button", onclick: () => editUser(u, reload) }, "Modifica") : null))),
-      admin ? h("div", {}, h("button", { class: "btn btn-primary", type: "button", onclick: () => newUser(reload) }, icon("plus"), "Aggiungi collega")) : null,
-      h("p", { class: "hint" }, "Ogni elemento può essere «Team» (visibile a tutti) o «Privato» (solo tuo). I task si assegnano ai colleghi; ognuno vede il proprio piano e le proprie ore.")));
-  } else {
-    team = card("Condividere con i colleghi", h("div", { class: "card-body stack" },
-      h("p", {}, "Plancia ora gira in ", h("b", {}, "modalità personale"), ": risponde solo a questo PC e non chiede l'accesso."),
-      h("p", {}, "Per lavorare in team si avvia lo stesso programma in ", h("b", {}, "modalità team"), " su un PC o una VM sempre accesa raggiungibile dai colleghi: ognuno entra con il suo account, i task si assegnano, gli elementi sono «Team» o «Privati». Le istruzioni sono nel file ", h("span", { class: "mono" }, "docs/TEAM.md"), ".")));
-  }
-
   clear(root,
-    pageHead("Impostazioni", `Plancia ${store.session.version} · modalità ${store.session.mode}`),
+    pageHead("Impostazioni", `Plancia ${store.session.version}`),
     h("div", { class: "cols" },
       h("div", { class: "col-main" }, look, homeSettingsCard(),
         card("Carattere dei documenti", h("div", { class: "card-body stack" },
           h("p", { class: "hint" }, "Tipo e dimensione del testo nei campi e nella stampa. La scelta vale su questo PC; si cambia anche dal pulsante «Aa» dentro verbali, consulenze e procedure."),
           FONT_AREAS.map(([k, l]) => h("div", { class: "stack", style: { gap: "4px" } }, h("b", { class: "small" }, l), fontControls(k))))),
-        card("Giornata", dayForm), notif, await companiesCard(reload), admin ? card("Backup", backupForm) : null),
-      h("div", { class: "col-side" }, admin ? extrasSettings(s, reload) : null, team, admin ? data : null, admin ? legacy : null,
+        card("Giornata", dayForm), notif, await companiesCard(reload), card("Backup", backupForm)),
+      h("div", { class: "col-side" }, extrasSettings(s, reload), data,
         card("Scorciatoie", h("div", { class: "card-body small stack", style: { gap: "6px" } },
           h("div", {}, h("kbd", {}, "Ctrl K"), " palette: cerca, vai a, crea («task @SIGLA titolo ven»)"),
           h("div", {}, h("kbd", {}, "N"), " nuovo task"), h("div", {}, h("kbd", {}, "/"), " cerca"),
           h("div", {}, h("kbd", {}, "Ctrl Invio"), " salva il modulo aperto"), h("div", {}, h("kbd", {}, "Ctrl S"), " salva il verbale"),
           h("div", {}, h("kbd", {}, "Esc"), " chiude il pannello"))))));
-}
-
-function newUser(reload) {
-  openEditor("users", null, {
-    title: "Nuovo collega", layout: [["name", "username"], ["role", "color"]], prefill: { role: "membro", color: "#2456d3" },
-    extra: () => h("label", { class: "field" }, "Password iniziale (almeno 10 caratteri)", h("input", { name: "password", type: "password", autocomplete: "new-password", required: true })),
-    transform: (d, form) => ({ password: form.elements.namedItem("password").value }),
-    onSave: () => { invalidate("users"); reload(); }, deletable: false,
-  });
-}
-
-function editUser(u, reload) {
-  const self = u.id === me().id;
-  openEditor("users", u, {
-    title: self ? "Il mio account" : u.name,
-    layout: isAdmin() ? [["name", "username"], ["role", "color"], ["active"]] : [["name", "color"]],
-    extra: () => [
-      self ? h("label", { class: "field" }, "Password attuale (solo per cambiarla)", h("input", { name: "current_password", type: "password", autocomplete: "current-password" })) : null,
-      h("label", { class: "field" }, self ? "Nuova password" : "Nuova password (per reimpostarla)", h("input", { name: "password", type: "password", autocomplete: "new-password" }))],
-    transform: (d, form) => {
-      const out = {};
-      const pw = form.elements.namedItem("password").value;
-      if (pw) { out.password = pw; out.current_password = form.elements.namedItem("current_password")?.value || ""; }
-      return out;
-    },
-    onSave: () => { invalidate("users"); reload(); }, deletable: false,
-  });
 }
 
 // ------------------------------------------------------------------ aziende (menu a tendina dei contatti)

@@ -119,7 +119,7 @@ async function renderCockpit(root, ctx) {
       : h("div", { class: "empty" }, "Nessun contatto"), { actions: h("button", { class: "btn btn-sm", type: "button", onclick: () => openContactEditor(null, { prefill: pre, onSave: reload }) }, "+ Contatto") });
   } else if (tab === "note") {
     body = h("div", { class: "notes-board" }, d.notes.map((n) => h("article", { class: `postit ${n.color}`, onclick: () => openNoteEditor(n, { onSave: reload }) },
-      n.title ? h("h3", {}, n.title) : null, n.body ? h("div", { class: "body" }, n.body) : null, n.command ? h("div", { class: "cmd" }, n.command) : null)),
+      n.title ? h("h3", {}, n.title) : null, n.body ? h("div", { class: "body" }, n.body) : null)),
     h("button", { class: "postit giallo", type: "button", style: { alignItems: "center", justifyContent: "center", font: "inherit" }, onclick: () => openNoteEditor(null, { prefill: pre, onSave: reload }) }, "+ Post-it"));
   } else if (tab === "progetti") {
     body = card(null, d.projects.length ? h("ul", { class: "list" }, d.projects.map((p) => h("li", { class: "item", onclick: () => { location.hash = `#/progetti/${p.id}`; } },

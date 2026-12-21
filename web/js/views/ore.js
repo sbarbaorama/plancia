@@ -2,11 +2,11 @@
 import { del, get, qs } from "../api.js";
 import { openTimeEditor, startTimer } from "../editors.js";
 import {
-  addDays, card, clear, confirmDialog, customerFilter, fmtDate, fmtHours, fmtMin, h, icon, isAdmin, isTeam, kpi, loadCustomers,
+  addDays, card, clear, confirmDialog, customerFilter, fmtDate, fmtHours, fmtMin, h, icon, kpi, loadCustomers,
   mondayOf, pageHead, parseISO, segmented, showError, sortableTable, todayISO, toISO,
 } from "../ui.js";
 
-const state = { period: "mese", user: "me", customer_id: "", sort: { key: "date", dir: -1 } };
+const state = { period: "mese", user: "all", customer_id: "", sort: { key: "date", dir: -1 } };
 
 function range(period) {
   const t = todayISO();
@@ -43,8 +43,7 @@ export async function render(root, ctx) {
       h("button", { class: "btn btn-primary", type: "button", onclick: () => openTimeEditor(null, { onSave: reload, prefill: { customer_id: state.customer_id || null } }) }, icon("plus"), "Registra ore")),
     h("div", { class: "filters" },
       segmented([["settimana", "Questa settimana"], ["mese", "Questo mese"], ["mese_scorso", "Mese scorso"]], state.period, (v) => { state.period = v; reload(); }, "Periodo"),
-      customerFilter(customers, state.customer_id, (e) => { state.customer_id = e.target.value; reload(); }),
-      isTeam() && isAdmin() ? segmented([["me", "Le mie"], ["all", "Tutto il team"]], state.user, (v) => { state.user = v; reload(); }, "Utenti") : null),
+      customerFilter(customers, state.customer_id, (e) => { state.customer_id = e.target.value; reload(); })),
     h("div", { class: "kpis" },
       kpi("Totale", fmtHours(total), `${fmtDate(from)} – ${fmtDate(to)}`),
       kpi("Media per giorno lavorato", fmtHours(total / Math.max(1, Object.values(perDay).filter(Boolean).length)), ""),
@@ -60,7 +59,6 @@ export async function render(root, ctx) {
           items: entries, sort: state.sort, onSort: (x) => { state.sort = x; reload(); },
           columns: [
             { key: "date", label: "Giorno", cls: "nowrap", value: (e) => `${e.date} ${e.started_at || ""}`, cell: (e) => fmtDate(e.date, { weekday: true }) },
-            ...(isTeam() && state.user === "all" ? [{ key: "user_name", label: "Chi" }] : []),
             { key: "customer", label: "Cliente", value: (e) => e.customer_code || e.customer_name, cell: (e) => (e.customer_code ? h("span", { class: "chip" }, e.customer_code) : "—") },
             { key: "what", label: "Task / nota", value: (e) => e.task_title || e.note,
               cell: (e) => [e.task_title || e.note || "—", e.task_title && e.note ? h("div", { class: "small muted" }, e.note) : null, e.started_at && !e.ended_at ? h("span", { class: "badge accent" }, "in corso") : null] },

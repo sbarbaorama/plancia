@@ -10,18 +10,11 @@
 # di Windows chiamata "Plancia" (Utilita' di pianificazione); se non si riesce a crearla si usa il
 # collegamento nella cartella Esecuzione automatica, come nelle versioni precedenti.
 #
-# Modalita' team (PC o VM condivisa, vedi docs\TEAM.md):
-#   powershell -ExecutionPolicy Bypass -File install.ps1 -Team -AllowedHost plancia.azienda.local -Cert C:\certs\plancia.pem -Key C:\certs\plancia.key
-#
 # I dati (cartella data) e i backup non vengono mai cancellati da questo script.
 param(
     [switch]$Uninstall,
     [switch]$Stop,
-    [int]$Port = 8770,
-    [switch]$Team,
-    [string[]]$AllowedHost = @(),
-    [string]$Cert = '',
-    [string]$Key = ''
+    [int]$Port = 8770
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,8 +26,7 @@ $StartupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'Plancia.lnk'
 $LocalLink = Join-Path $Root 'Avvia Plancia.lnk'
 # icona "Plancia" sul Desktop (anche se il Desktop e' dentro OneDrive): apre Plancia nel browser predefinito
 $DesktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Plancia.url'
-$Scheme = if ($Cert) { 'https' } else { 'http' }
-$Url = "${Scheme}://127.0.0.1:$Port"
+$Url = "http://127.0.0.1:$Port"
 
 function Get-PlanciaTask {
     Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -102,11 +94,6 @@ if (-not (Test-Path $pythonw)) {
 
 # --- 2. Argomenti del server
 $serverArgs = @('-m', 'server.app', '--port', "$Port")
-if ($Team) {
-    $serverArgs += @('--team', '--host', '0.0.0.0')
-    foreach ($h in $AllowedHost) { $serverArgs += @('--allowed-host', $h) }
-    if ($Cert) { $serverArgs += @('--cert', $Cert, '--key', $Key) }
-}
 $argLine = ($serverArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
 # l'avvio automatico usa --auto: rispetta il fermo chiesto con -Stop
 $autoArgLine = "$argLine --auto"
@@ -172,7 +159,6 @@ $ok = $false
 for ($i = 0; $i -lt 30; $i++) {
     Start-Sleep -Milliseconds 500
     try {
-        if ($Cert) { [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
         Invoke-WebRequest -Uri "$Url/api/session" -UseBasicParsing -TimeoutSec 2 | Out-Null
         $ok = $true
         break
@@ -185,9 +171,5 @@ if (-not $ok) {
 
 Write-Host ''
 Write-Host "Plancia e' attiva su $Url" -ForegroundColor Green
-if ($Team) {
-    Write-Host 'Modalita'' team: apri il link QUI, su questo PC, per creare l''account amministratore.'
-    Write-Host 'Ricorda di aprire la porta nel firewall di Windows (vedi docs\TEAM.md).'
-}
 Write-Host 'Per installarla come app: apri il link in Chrome o Edge e clicca l''icona "Installa" nella barra degli indirizzi.'
 Start-Process $Url

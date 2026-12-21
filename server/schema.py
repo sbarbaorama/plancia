@@ -138,7 +138,7 @@ add(Resource(
         FROM projects p LEFT JOIN customers cu ON cu.id = p.customer_id""",
     order="CASE p.status WHEN 'attivo' THEN 0 WHEN 'in_pausa' THEN 1 ELSE 2 END, casefold(p.name)",
     search=("name", "description"), customer_col="p.customer_id", visibility="team",
-    form=[["name"], ["customer_id", "status"], ["color", "visibility"], ["description"]],
+    form=[["name"], ["customer_id", "status"], ["color"], ["description"]],
     defaults={"status": "attivo", "color": "#2456d3", "visibility": "team"},
 ))
 
@@ -180,7 +180,7 @@ add(Resource(
     search=("title", "notes"), customer_col="COALESCE(t.customer_id, p.customer_id)",
     date_col="t.start_date", visibility="team",
     form=[["title"], ["customer_id", "project_id"], ["priority", "status"], ["start_date", "due_date"],
-          ["estimate_min", "planned_for"], ["linked_consultation_id"], ["recurrence_unit", "recurrence_every"], ["assignee_id", "visibility"], ["notes"]],
+          ["estimate_min", "planned_for"], ["linked_consultation_id"], ["recurrence_unit", "recurrence_every"], ["notes"]],
     defaults={"priority": "media", "status": "da_fare", "recurrence_unit": "nessuna", "recurrence_every": 1, "visibility": "team"},
 ))
 
@@ -291,7 +291,7 @@ add(Resource(
         FROM procedures pr LEFT JOIN customers cu ON cu.id = pr.customer_id""",
     order="pr.pinned DESC, casefold(pr.category), casefold(pr.title)",
     search=("title", "category", "tags", "body"), customer_col="pr.customer_id", visibility="team",
-    form=[["title"], ["category", "tags"], ["body"], ["customer_id", "pinned"], ["visibility"]],
+    form=[["title"], ["category", "tags"], ["body"], ["customer_id", "pinned"]],
     defaults={"visibility": "team"},
 ))
 
@@ -315,7 +315,7 @@ add(Resource(
     search=("title", "system", "reason", "rollback_plan", "notes"), customer_col="ch.customer_id",
     date_col="COALESCE(ch.executed_at, ch.planned_at)", visibility="team",
     form=[["title"], ["customer_id", "system"], ["kind", "outcome"], ["planned_at", "executed_at"],
-          ["reason"], ["rollback_plan"], ["notes"], ["visibility"]],
+          ["reason"], ["rollback_plan"], ["notes"]],
     defaults={"kind": "altro", "outcome": "pianificata", "visibility": "team"},
 ))
 
@@ -378,7 +378,7 @@ add(Resource(
     search=("title", "who", "ticket_ref", "notes"), customer_col="w.customer_id",
     date_col="w.follow_up_on", visibility="team",
     form=[["title"], ["contact_id", "who"], ["customer_id", "ticket_ref"], ["requested_on", "follow_up_on"],
-          ["status", "visibility"], ["notes"]],
+          ["status"], ["notes"]],
     defaults={"status": "in_attesa", "visibility": "team"},
 ))
 
@@ -414,7 +414,7 @@ add(Resource(
 add(Resource(
     "sticky_notes", "Post-it", "sn",
     fields={
-        "title": ("text", "Titolo", None), "body": ("longtext", "Testo", None), "command": ("longtext", "Comando", None),
+        "title": ("text", "Titolo", None), "body": ("longtext", "Testo", None),
         "color": ("enum", "Colore", ("giallo", "verde", "blu", "rosa", "viola", "arancio")),
         "pinned": ("bool", "Fissato in alto", None),
         "customer_id": ("fk", "Cliente", "customers"), "project_id": ("fk", "Progetto", "projects"),
@@ -425,8 +425,8 @@ add(Resource(
         FROM sticky_notes sn LEFT JOIN projects p ON p.id = sn.project_id
         LEFT JOIN customers cu ON cu.id = sn.customer_id""",
     order="sn.pinned DESC, sn.position, sn.id DESC",
-    search=("title", "body", "command"), customer_col="sn.customer_id", visibility="team",
-    form=[["title"], ["body"], ["command"], ["color", "pinned"], ["customer_id", "project_id"], ["visibility"]],
+    search=("title", "body"), customer_col="sn.customer_id", visibility="team",
+    form=[["title"], ["body"], ["color", "pinned"], ["customer_id", "project_id"]],
     defaults={"color": "giallo", "visibility": "privato"},
 ))
 

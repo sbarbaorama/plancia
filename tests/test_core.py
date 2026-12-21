@@ -6,7 +6,7 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
-from server import auth, backup, crud, legacy, ops
+from server import auth, backup, crud, ops
 from server.crud import Ctx, Forbidden, NotFound, ValidationError
 from server.db import open_db, _statements
 
@@ -320,6 +320,24 @@ class CrudTest(Base):
         lf = ops.create_consultation(self.conn, {"consultant_id": luca["id"], "date_start": "2027-05-20"})
         self.assertEqual(ops.close_consultation(self.conn, e["id"], "")["handed_to"]["id"], lf["id"])
 
+    def test_note_commands_become_procedures(self):
+        cu = self.mk("customers", name="Acme", code="ACM")
+        now = "2026-01-01T10:00:00"
+        ins = "INSERT INTO sticky_notes (title, body, command, customer_id, pinned, color, created_at, updated_at) VALUES (?,?,?,?,?,'giallo',?,?)"
+        self.conn.execute(ins, ("Riavvio", "Prima avvisa il cliente <importante>", "systemctl restart neteye", cu["id"], 1, now, now))
+        self.conn.execute(ins, ("", "", "tail -f /var/log/x.log", None, 0, now, now))
+        self.conn.execute(ins, ("Solo appunto", "niente comando", "", None, 0, now, now))
+        self.assertEqual(ops.move_note_commands(self.conn), 2)
+        procs = {p["title"]: p for p in crud.list_items(self.conn, "procedures")}
+        p1 = procs["Riavvio"]
+        self.assertEqual((p1["category"], p1["customer_id"], p1["pinned"]), ("Comandi", cu["id"], 1))
+        self.assertEqual(p1["body"], "<p>Prima avvisa il cliente &lt;importante&gt;</p><pre>systemctl restart neteye</pre>")
+        self.assertIn("tail -f /var/log/x.log", procs)
+        notes = {n["title"]: n for n in crud.list_items(self.conn, "sticky_notes")}
+        self.assertEqual(set(notes), {"Riavvio", "Solo appunto"})  # quello con il solo comando è stato tolto
+        self.assertEqual(self.conn.execute("SELECT command FROM sticky_notes WHERE title = 'Riavvio'").fetchone()[0], "")
+        self.assertEqual(ops.move_note_commands(self.conn), 0)  # la seconda volta non fa niente
+
     def test_event_end_defaults_and_range(self):
         e = self.mk("events", title="Call", start=f"{TODAY.isoformat()}T10:00")
         self.assertEqual(e["end"], e["start"])
@@ -450,42 +468,7 @@ class OpsTest(Base):
         self.assertTrue(run["completed_at"])
 
 
-class TeamTest(Base):
-    def test_visibility_and_permissions(self):
-        auth.setup_admin(self.conn, "Anna", "anna", "password-lunga-1")
-        ctx_b = Ctx(user_id=auth.create_user(self.conn, {"name": "Bruno", "username": "bruno", "password": "password-lunga-2"},
-                                             Ctx(1, True, True))["id"], is_admin=False, team=True)
-        ctx_a = Ctx(1, True, True)
-        private = crud.create_item(self.conn, "tasks", {"title": "Mio privato", "visibility": "privato"}, ctx_a)
-        shared = crud.create_item(self.conn, "tasks", {"title": "Condiviso"}, ctx_a)
-        assigned = crud.create_item(self.conn, "tasks", {"title": "Per Bruno", "visibility": "privato",
-                                                         "assignee_id": ctx_b.user_id}, ctx_a)
-        seen = {t["id"] for t in crud.list_items(self.conn, "tasks", {}, ctx_b)}
-        self.assertEqual(seen, {shared["id"], assigned["id"]})
-        with self.assertRaises(NotFound):
-            crud.get_item(self.conn, "tasks", private["id"], ctx_b)
-        # chi riceve un task privato può lavorarci (non è un elemento di un altro)
-        crud.update_item(self.conn, "tasks", assigned["id"], {"status": "chiuso"}, ctx_b)
-        with self.assertRaises(NotFound):
-            crud.update_item(self.conn, "tasks", private["id"], {"title": "x"}, ctx_b)
-        crud.update_item(self.conn, "tasks", shared["id"], {"status": "in_corso"}, ctx_b)
-        self.assertEqual(crud.get_item(self.conn, "tasks", shared["id"], ctx_a)["assignee_id"], 1)
-        with self.assertRaises(Forbidden):
-            auth.create_user(self.conn, {"name": "C", "username": "c", "password": "password-lunga-3"}, ctx_b)
-
-    def test_login(self):
-        auth.setup_admin(self.conn, "Anna", "anna", "password-lunga-1")
-        with self.assertRaises(Forbidden):
-            auth.setup_admin(self.conn, "X", "x", "password-lunga-1")
-        token = auth.login(self.conn, "ANNA", "password-lunga-1")
-        self.assertEqual(auth.user_for_token(self.conn, token)["id"], 1)
-        with self.assertRaises(ValidationError):
-            auth.login(self.conn, "anna", "sbagliata")
-        auth.logout(self.conn, token)
-        self.assertIsNone(auth.user_for_token(self.conn, token))
-
-
-class BackupLegacyTest(Base):
+class BackupTest(Base):
     def test_export_import_roundtrip(self):
         cu = self.mk("customers", name="Cli")
         t = self.mk("tasks", title="T", customer_id=cu["id"])
@@ -504,52 +487,6 @@ class BackupLegacyTest(Base):
         self.assertTrue(r["done"])
         self.assertTrue((self.dir / "bk" / f"plancia_{TODAY.isoformat()}.db").is_file())
         self.assertFalse(backup.ensure_daily_backup(self.conn, TODAY)["done"])
-
-    def _old_db(self):
-        old_dir = self.dir / "old" / "data"
-        old_dir.mkdir(parents=True)
-        path = old_dir / "activity_desk.db"
-        c = sqlite3.connect(path)
-        for f in sorted((Path(__file__).parent / "legacy_schema").glob("*.sql")):
-            for st in _statements(f.read_text(encoding="utf-8")):
-                c.execute(st)
-        now = "2026-10-01T10:00:00"
-        c.execute("INSERT INTO customers (id,name,code,created_at,updated_at) VALUES (1,'Ferretti','FRL',?,?)", (now, now))
-        c.execute("INSERT INTO projects (id,name,customer_id,created_at,updated_at) VALUES (1,'Monit',1,?,?)", (now, now))
-        c.execute("INSERT INTO incidents (id,title,customer_id,started_at,created_at,updated_at) VALUES (1,'Down',1,?,?,?)", (now, now, now))
-        c.execute("INSERT INTO tasks (id,title,incident_id,created_at,updated_at) VALUES (1,'Analisi',1,?,?)", (now, now))
-        c.execute("INSERT INTO tasks (id,title,project_id,status,closed_at,created_at,updated_at) VALUES (2,'Fatto','1','chiuso',?,?,?)", (now, now, now))
-        c.execute("INSERT INTO contacts (id,name,is_consultant,is_service_manager,created_at,updated_at) VALUES (1,'Luca',1,1,?,?)", (now, now))
-        c.execute("INSERT INTO service_manager_customers VALUES (1,1)")
-        c.execute("INSERT INTO tasks (id,title,created_at,updated_at) VALUES (3,'Consulenza',?,?)", (now, now))
-        c.execute("INSERT INTO consultations (id,task_id,consultant_id,customer_id,date_start,created_at,updated_at) VALUES (1,3,1,1,'2026-10-02',?,?)", (now, now))
-        c.execute("INSERT INTO changes (id,title,customer_id,incident_id,created_at,updated_at) VALUES (1,'Fix',1,1,?,?)", (now, now))
-        c.execute("INSERT INTO inbox_items (id,text,processed_at,converted_type,converted_id,created_at,updated_at) VALUES (1,'x',?,'incidents',1,?,?)", (now, now, now))
-        c.execute("INSERT INTO events (id,title,start,created_at,updated_at) VALUES (1,'Call','2026-10-05T10:00',?,?)", (now, now))
-        (old_dir / "allegati" / "2026" / "10").mkdir(parents=True)
-        (old_dir / "allegati" / "2026" / "10" / ("a" * 32 + ".pdf")).write_bytes(b"%PDF")
-        c.execute("INSERT INTO attachments (entity_type,entity_id,kind,name,stored_name,mime,size,created_at) VALUES ('tasks',2,'file','doc.pdf',?, 'application/pdf',4,?)",
-                  ("2026/10/" + "a" * 32 + ".pdf", now))
-        c.commit()
-        c.close()
-        return path
-
-    def test_legacy_import(self):
-        path = self._old_db()
-        counts = legacy.import_legacy(self.conn, path)
-        self.assertEqual(counts["tasks"], 3)
-        self.assertEqual(counts["files_copied"], 1)
-        t1 = crud.get_item(self.conn, "tasks", 1)
-        self.assertEqual(t1["customer_id"], 1)
-        self.assertIn("Down", t1["notes"])
-        self.assertEqual(crud.get_item(self.conn, "tasks", 2)["customer_code"], "FRL")
-        self.assertEqual(crud.get_item(self.conn, "tasks", 3)["kind"], "consulenza")
-        self.assertEqual(crud.get_item(self.conn, "customers", 1)["service_managers"][0]["name"], "Luca")
-        self.assertEqual(crud.get_item(self.conn, "events", 1)["end"], "2026-10-05T10:00")
-        with self.assertRaises(ValidationError):
-            legacy.import_legacy(self.conn, path)
-        legacy.import_legacy(self.conn, path, replace=True)
-        self.assertEqual(len(crud.list_items(self.conn, "tasks")), 3)
 
 
 if __name__ == "__main__":

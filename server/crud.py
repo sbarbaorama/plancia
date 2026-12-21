@@ -23,10 +23,8 @@ class Forbidden(Exception):
 
 @dataclass
 class Ctx:
-    """Chi sta facendo la richiesta. In modalità personale c'è un solo utente (id 1)."""
+    """Chi sta facendo la richiesta: c'è un solo utente (id 1)."""
     user_id: int = 1
-    is_admin: bool = True
-    team: bool = False
 
 
 LOCAL = Ctx()
@@ -223,15 +221,8 @@ def _from(res):
 
 
 def visibility_clause(res, ctx):
-    if not ctx.team or not res.visibility:
-        return "", []
-    a = res.alias
-    if res.visibility == "own":
-        col = "user_id" if res.name == "time_entries" else "owner_id"
-        return f"{a}.{col} = ?", [ctx.user_id]
-    if res.name == "tasks":
-        return f"({a}.visibility = 'team' OR {a}.owner_id = ? OR {a}.assignee_id = ?)", [ctx.user_id, ctx.user_id]
-    return f"({a}.visibility = 'team' OR {a}.owner_id = ?)", [ctx.user_id]
+    """Un solo utente: vede tutto (resta il punto in cui filtrare, se un giorno servisse)."""
+    return "", []
 
 
 def row_dict(res, row):
@@ -550,7 +541,7 @@ def create_item(conn, resource, data, ctx=LOCAL, *, internal=False):
     if res.no_create and not internal:
         raise ValidationError(f"{res.label}: si crea dalla sua sezione")
     if resource == "users" and not internal:
-        raise Forbidden("Gli utenti si creano dalle impostazioni del team")
+        raise Forbidden("Plancia ha un solo utente")
     with transaction(conn):
         record = validate(conn, res, data, partial=False)
         _check_unique(conn, res, record)
@@ -562,8 +553,6 @@ def create_item(conn, resource, data, ctx=LOCAL, *, internal=False):
             record["owner_id"] = ctx.user_id
         if resource == "time_entries":
             record["user_id"] = ctx.user_id
-        if resource == "tasks" and ctx.team and "assignee_id" not in data:
-            record["assignee_id"] = ctx.user_id
         item_id = _insert(conn, resource, record)
         if resource == "contacts":
             _set_sm_customers(conn, item_id, data.get("sm_customer_ids"), record.get("is_service_manager"))
@@ -586,12 +575,8 @@ def _columns(conn, table):
 
 
 def can_write(conn, res, old, ctx):
-    """Nel team: si modifica ciò che è visibile; gli elementi privati solo il proprietario."""
-    if not ctx.team or ctx.is_admin or not res.visibility:
-        return
-    owner = old.get("owner_id") if res.visibility == "team" else old.get("owner_id", old.get("user_id"))
-    if old.get("visibility") == "privato" and owner != ctx.user_id and old.get("assignee_id") != ctx.user_id:
-        raise Forbidden("Elemento privato di un collega")
+    """Un solo utente: può modificare tutto."""
+    return
 
 
 def update_item(conn, resource, item_id, data, ctx=LOCAL):
