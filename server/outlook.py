@@ -58,7 +58,7 @@ def normalize(item) -> dict:
         "key": f"{gid}|{start[:10]}", "gid": gid, "subject": _text(item.get("subject")) or "(senza oggetto)",
         "start": start, "end": end, "all_day": int(all_day), "location": _text(item.get("location")),
         "organizer": _text(item.get("organizer")), "attendees": _text("; ".join(x for x in (item.get("attendees"), item.get("optional")) if x), 2000),
-        "categories": _text(item.get("categories")), "body": str(item.get("body") or "")[:3000].strip(),
+        "categories": _text(item.get("categories")), "calendar": _text(item.get("calendar"), 200), "body": str(item.get("body") or "")[:3000].strip(),
         "busy": int(item.get("busy") if isinstance(item.get("busy"), int) else 2), "recurring": int(bool(item.get("recurring"))),
         "cancelled": int(item.get("meeting_status") in CANCELLED or _fold(item.get("subject")).startswith(("annullato:", "canceled:", "cancelled:"))),
     }
@@ -169,12 +169,12 @@ def import_payload(conn, payload, today=None, ctx=crud.LOCAL) -> dict:
             "SELECT * FROM outlook_events WHERE substr(start, 1, 10) BETWEEN ? AND ?", (w_from, w_to))}
         for ev in events.values():
             conn.execute("""INSERT INTO outlook_events(key, gid, subject, start, end, all_day, location, organizer, attendees,
-                            categories, body, busy, recurring, cancelled, updated_at)
+                            categories, calendar, body, busy, recurring, cancelled, updated_at)
                             VALUES (:key, :gid, :subject, :start, :end, :all_day, :location, :organizer, :attendees,
-                            :categories, :body, :busy, :recurring, :cancelled, :now)
+                            :categories, :calendar, :body, :busy, :recurring, :cancelled, :now)
                             ON CONFLICT(key) DO UPDATE SET gid = excluded.gid, subject = excluded.subject, start = excluded.start,
                             end = excluded.end, all_day = excluded.all_day, location = excluded.location, organizer = excluded.organizer,
-                            attendees = excluded.attendees, categories = excluded.categories, body = excluded.body, busy = excluded.busy,
+                            attendees = excluded.attendees, categories = excluded.categories, calendar = excluded.calendar, body = excluded.body, busy = excluded.busy,
                             recurring = excluded.recurring, cancelled = excluded.cancelled, updated_at = excluded.updated_at""",
                          {**ev, "now": now})
         gone = [k for k in old if k not in events]
@@ -211,6 +211,7 @@ def import_payload(conn, payload, today=None, ctx=crud.LOCAL) -> dict:
         templates = [t for t in crud.list_items(conn, "consultation_templates", {}, ctx) if _keywords(t)]
         if templates:
             ignored = {r[0] for r in conn.execute("SELECT key FROM outlook_events WHERE ignored = 1")}
+            ignored |= {ev["key"] for ev in events.values() if is_hidden(conn, ev["gid"], ev["key"])}
             for ev in sorted(events.values(), key=lambda e: e["start"]):
                 if ev["key"] in linked_keys or ev["key"] in ignored or ev["cancelled"] or ev["start"][:10] < since:
                     continue
@@ -231,6 +232,7 @@ def events_between(conn, d_from, d_to, ctx=crud.LOCAL):
     rows = conn.execute("""SELECT oe.*, cn.id AS consultation_id, cn.status AS consultation_status
                            FROM outlook_events oe LEFT JOIN consultations cn ON cn.outlook_key = oe.key
                            WHERE substr(oe.start, 1, 10) <= ? AND substr(COALESCE(oe.end, oe.start), 1, 10) >= ?
+                             AND NOT EXISTS (SELECT 1 FROM outlook_hidden x WHERE x.gid = oe.gid AND (x.key IS NULL OR x.key = oe.key))
                            ORDER BY oe.start, oe.id""", (d_to, d_from)).fetchall()
     templates = [t for t in crud.list_items(conn, "consultation_templates", {}, ctx) if _keywords(t)]
     out = []
@@ -241,6 +243,36 @@ def events_between(conn, d_from, d_to, ctx=crud.LOCAL):
         ev["template_name"] = tpl["name"] if tpl else None
         out.append(ev)
     return out
+
+
+def is_hidden(conn, gid, key) -> bool:
+    return conn.execute("SELECT 1 FROM outlook_hidden WHERE gid = ? AND (key IS NULL OR key = ?)", (gid, key)).fetchone() is not None
+
+
+def hide_event(conn, event_id, series=False):
+    """Toglie da Plancia un appuntamento di Outlook (solo questo giorno o tutta la serie). In Outlook resta."""
+    row = conn.execute("SELECT * FROM outlook_events WHERE id = ?", (crud.as_int(event_id, "Appuntamento"),)).fetchone()
+    if not row:
+        raise crud.NotFound("Appuntamento di Outlook non trovato")
+    with crud.transaction(conn):
+        if series:
+            conn.execute("DELETE FROM outlook_hidden WHERE gid = ?", (row["gid"],))
+        conn.execute("INSERT INTO outlook_hidden(gid, key, subject, created_at) VALUES (?, ?, ?, ?)",
+                     (row["gid"], None if series else row["key"], row["subject"], now_iso()))
+    return {"ok": True}
+
+
+def hidden_list(conn):
+    return [dict(r) for r in conn.execute("SELECT id, gid, key, subject, created_at FROM outlook_hidden ORDER BY created_at DESC, id DESC")]
+
+
+def unhide(conn, hidden_id=None):
+    """Rimette in Plancia un appuntamento tolto (o tutti)."""
+    if hidden_id is None:
+        conn.execute("DELETE FROM outlook_hidden")
+    else:
+        conn.execute("DELETE FROM outlook_hidden WHERE id = ?", (crud.as_int(hidden_id, "Appuntamento"),))
+    return {"ok": True}
 
 
 def set_ignored(conn, event_id, ignored=True):
@@ -293,7 +325,9 @@ def reader_status(data_dir, now=None) -> dict:
 def write_config(data_dir, settings):
     p = _paths(data_dir)["config"]
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"days_back": 14, "days_ahead": int(settings.get("outlook_days_ahead") or 90), "minutes": 15}), encoding="utf-8")
+    folders = [f for f in settings.get("outlook_folders") or [] if isinstance(f, str) and f]
+    p.write_text(json.dumps({"days_back": 14, "days_ahead": int(settings.get("outlook_days_ahead") or 90), "minutes": 15,
+                             "folders": folders}), encoding="utf-8")
 
 
 def install_reader(data_dir, settings, launch=None) -> bool:
@@ -411,8 +445,16 @@ def describe_source(src) -> tuple:
 
 def _save_ok(conn, payload, stats):
     text, warn = describe_source(payload.get("source"))
+    cals = [{"id": str(c.get("id") or ""), "name": _text(c.get("name"), 200), "path": _text(c.get("path"), 400),
+             "count": c.get("count") if isinstance(c.get("count"), int) else None, "default": bool(c.get("default")),
+             "selected": bool(c.get("selected"))}
+            for c in payload.get("calendars") or [] if isinstance(c, dict) and c.get("id")][:60]
+    skipped = payload.get("skipped") if isinstance(payload.get("skipped"), int) else 0
+    errors = [str(e)[:300] for e in payload.get("errors") or []][:5]
+    skipped_text = (f"{skipped} appuntamenti non letti perché Outlook ha dato errore: " + " | ".join(errors)) if skipped else None
     ops.put_settings(conn, {"outlook_last_sync": now_iso(), "outlook_last_error": None, "outlook_count": stats["events"],
-                            "outlook_source": text, "outlook_warning": warn}, internal=True)
+                            "outlook_source": text, "outlook_warning": warn, "outlook_calendars": cals,
+                            "outlook_skipped": skipped_text}, internal=True)
 
 
 def explain(err, diag=None) -> str:

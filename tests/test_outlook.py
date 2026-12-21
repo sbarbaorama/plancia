@@ -171,5 +171,51 @@ class OutlookTest(unittest.TestCase):
         self.assertIn("rossi@ditta.it", s["outlook_source"])
         self.assertIn("offline", s["outlook_warning"])
 
+    def test_togli_da_plancia(self):
+        self.imp()
+        evs = outlook.events_between(self.conn, "2026-12-01", "2027-02-28")
+        riunione = next(e for e in evs if e["subject"] == "Riunione")
+        outlook.hide_event(self.conn, riunione["id"])
+        evs = outlook.events_between(self.conn, "2026-12-01", "2027-02-28")
+        self.assertNotIn("Riunione", [e["subject"] for e in evs])
+        self.imp()  # alla lettura successiva non ricompare
+        self.assertNotIn("Riunione", [e["subject"] for e in outlook.events_between(self.conn, "2026-12-01", "2027-02-28")])
+        # tutta la serie
+        serie = next(e for e in evs if e["gid"] == "AAA")
+        outlook.hide_event(self.conn, serie["id"], series=True)
+        left = [e["gid"] for e in outlook.events_between(self.conn, "2026-12-01", "2027-02-28")]
+        self.assertNotIn("AAA", left)
+        hidden = outlook.hidden_list(self.conn)
+        self.assertEqual(len(hidden), 2)
+        outlook.unhide(self.conn, hidden[0]["id"])
+        self.assertIn("AAA", [e["gid"] for e in outlook.events_between(self.conn, "2026-12-01", "2027-02-28")])
+        outlook.unhide(self.conn)
+        self.assertIn("Riunione", [e["subject"] for e in outlook.events_between(self.conn, "2026-12-01", "2027-02-28")])
+
+    def test_tolto_non_diventa_consulenza(self):
+        self.conn.execute("INSERT INTO outlook_events(key, gid, subject, start, end, updated_at) VALUES ('EEE|2027-01-19', 'EEE', 'x', '2027-01-19T09:00', '2027-01-19T17:00', '')")
+        eid = self.conn.execute("SELECT id FROM outlook_events WHERE gid = 'EEE'").fetchone()[0]
+        outlook.hide_event(self.conn, eid, series=True)
+        self.items[5]["meeting_status"] = 0
+        self.imp()
+        self.assertNotIn("2027-01-19", self.cons())
+
+    def test_calendari_scelti(self):
+        import json
+        cals = [{"id": "A1", "store_id": "S", "name": "Calendario", "path": "\\\\rossi@ditta.it\\Calendario", "count": 791, "default": True, "selected": True},
+                {"id": "B2", "store_id": "S", "name": "Progetti", "path": "\\\\rossi@ditta.it\\Calendario\\Progetti", "count": 40, "default": False, "selected": False}]
+        items = [{**self.items[2], "calendar": "Progetti"}]
+        outlook.sync(self.conn, self.tmp, runner=lambda *a: {**payload(items), "calendars": cals, "skipped": 2, "errors": ["Calendario: x - errore"]}, today=TODAY)
+        s = ops.get_settings(self.conn)
+        self.assertEqual([c["name"] for c in s["outlook_calendars"]], ["Calendario", "Progetti"])
+        self.assertIn("2 appuntamenti non letti", s["outlook_skipped"])
+        self.assertEqual(outlook.events_between(self.conn, "2026-12-22", "2026-12-22")[0]["calendar"], "Progetti")
+        ops.put_settings(self.conn, {"outlook_folders": ["A1", "B2"]})
+        outlook.write_config(self.tmp, ops.get_settings(self.conn))
+        cfg = json.loads(outlook._paths(self.tmp)["config"].read_text(encoding="utf-8"))
+        self.assertEqual(cfg["folders"], ["A1", "B2"])
+        with self.assertRaises(Exception):
+            ops.put_settings(self.conn, {"outlook_folders": "A1"})
+
 if __name__ == "__main__":
     unittest.main()

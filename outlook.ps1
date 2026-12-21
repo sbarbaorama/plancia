@@ -73,7 +73,102 @@ function Request-Sync($ns) {
     } catch { }
 }
 
-function Get-Calendar([int]$back, [int]$ahead, [int]$syncWait = 0) {
+# una proprieta' di un elemento di Outlook senza far saltare tutto l'appuntamento se Outlook da' errore
+function P($o, [string]$name) {
+    try { return $o.$name } catch { return $null }
+}
+
+# tutti i calendari delle caselle del profilo (anche i calendari secondari e quelli dei gruppi sincronizzati)
+function Get-CalendarFolders($ns) {
+    $default = $ns.GetDefaultFolder(9)
+    $defId = Text (P $default 'EntryID')
+    $found = New-Object System.Collections.ArrayList
+    $walk = $null
+    $walk = {
+        param($folder, [int]$depth)
+        if ($depth -gt 6 -or $found.Count -ge 60) { return }
+        $kind = P $folder 'DefaultItemType'
+        if ($kind -eq 1) {   # 1 = appuntamenti
+            $count = 0
+            try { $count = [int]$folder.Items.Count } catch { }
+            $id = Text (P $folder 'EntryID')
+            [void]$found.Add([ordered]@{
+                id = $id; store_id = Text (P $folder 'StoreID'); name = Text (P $folder 'Name')
+                path = Text (P $folder 'FolderPath'); count = $count; default = ($id -eq $defId)
+            })
+        }
+        try { foreach ($sub in $folder.Folders) { & $walk $sub ($depth + 1) } } catch { }
+    }
+    try {
+        foreach ($store in $ns.Stores) {
+            try { & $walk ($store.GetRootFolder()) 0 } catch { }
+        }
+    } catch { }
+    if (-not ($found | Where-Object { $_.default })) {
+        [void]$found.Insert(0, [ordered]@{ id = $defId; store_id = Text (P $default 'StoreID'); name = Text (P $default 'Name');
+            path = Text (P $default 'FolderPath'); count = 0; default = $true })
+    }
+    return $found
+}
+
+function Read-Folder($folder, [datetime]$from, [datetime]$to, $list, $stats) {
+    $calName = Text (P $folder 'Name')
+    $items = $folder.Items
+    $items.Sort('[Start]')
+    $items.IncludeRecurrences = $true
+    # il filtro di Outlook vuole le date nel formato breve del PC
+    $filter = "[Start] < '" + $to.ToString('g') + "' AND [End] > '" + $from.ToString('g') + "'"
+    $found = $items.Restrict($filter)
+    $a = $found.GetFirst()
+    $n = 0
+    while ($null -ne $a -and $n -lt 5000) {
+        $n++
+        try {
+            $start = [datetime](P $a 'Start')
+            $endv = P $a 'End'
+            if ($null -eq $endv) { $endv = $start }
+            $end = [datetime]$endv
+            if ($start -lt $to -and $end -gt $from) {
+                $gid = Text (P $a 'GlobalAppointmentID')
+                if (-not $gid) { $gid = Text (P $a 'EntryID') }
+                $body = Text (P $a 'Body')
+                if ($body.Length -gt 3000) { $body = $body.Substring(0, 3000) }
+                $busy = P $a 'BusyStatus'; if ($null -eq $busy) { $busy = 2 }
+                $ms = P $a 'MeetingStatus'; if ($null -eq $ms) { $ms = 0 }
+                [void]$list.Add([ordered]@{
+                    id             = $gid
+                    subject        = Text (P $a 'Subject')
+                    start          = $start.ToString('yyyy-MM-ddTHH:mm')
+                    end            = $end.ToString('yyyy-MM-ddTHH:mm')
+                    all_day        = [bool](P $a 'AllDayEvent')
+                    location       = Text (P $a 'Location')
+                    organizer      = Text (P $a 'Organizer')
+                    attendees      = Text (P $a 'RequiredAttendees')
+                    optional       = Text (P $a 'OptionalAttendees')
+                    categories     = Text (P $a 'Categories')
+                    busy           = [int]$busy
+                    recurring      = [bool](P $a 'IsRecurring')
+                    meeting_status = [int]$ms
+                    calendar       = $calName
+                    body           = $body
+                })
+            } elseif ($start -ge $to) {
+                $stats.after++
+                if ($stats.after -gt 400) { break }   # ricorrenze senza fine: oltre il periodo non serve andare
+            }
+        } catch {
+            $stats.skipped++
+            if ($stats.errors.Count -lt 5) {
+                $what = ''
+                try { $what = (Text (P $a 'Subject')) + ' ' } catch { }
+                [void]$stats.errors.Add($calName + ': ' + $what + '- ' + $_.Exception.Message)
+            }
+        }
+        $a = $found.GetNext()
+    }
+}
+
+function Get-Calendar([int]$back, [int]$ahead, [int]$syncWait = 0, $wanted = @()) {
     if ($null -eq $script:ol) {
         $script:ol = New-Object -ComObject Outlook.Application
         try { $script:ol.GetNamespace('MAPI').Logon('', '', $false, $false) } catch { }
@@ -82,44 +177,27 @@ function Get-Calendar([int]$back, [int]$ahead, [int]$syncWait = 0) {
     $cal = $ns.GetDefaultFolder(9)   # 9 = calendario
     Request-Sync $ns
     if ($syncWait -gt 0) { Start-Sleep -Seconds $syncWait }
-    $items = $cal.Items
-    $items.Sort('[Start]')
-    $items.IncludeRecurrences = $true
     $from = (Get-Date).Date.AddDays(-$back)
     $to = (Get-Date).Date.AddDays($ahead + 1)
-    # il filtro di Outlook vuole le date nel formato breve del PC
-    $filter = "[Start] < '" + $to.ToString('g') + "' AND [End] > '" + $from.ToString('g') + "'"
-    $found = $items.Restrict($filter)
+    $calendars = Get-CalendarFolders $ns
+    $wanted = @($wanted | Where-Object { $_ })
+    $read = New-Object System.Collections.ArrayList
+    $stats = @{ skipped = 0; after = 0; errors = (New-Object System.Collections.ArrayList) }
     $list = New-Object System.Collections.ArrayList
-    $a = $found.GetFirst()
-    while ($null -ne $a -and $list.Count -lt 3000) {
+    foreach ($c in $calendars) {
+        $use = $false
+        if ($wanted.Count -eq 0) { $use = [bool]$c.default } else { $use = $wanted -contains $c.id }
+        $c.selected = $use
+        if (-not $use) { continue }
         try {
-            $start = [datetime]$a.Start
-            if ($start -ge $to) { break }
-            $gid = ''
-            try { $gid = Text $a.GlobalAppointmentID } catch { }
-            if (-not $gid) { $gid = Text $a.EntryID }
-            $body = ''
-            try { $body = Text $a.Body } catch { }
-            if ($body.Length -gt 3000) { $body = $body.Substring(0, 3000) }
-            [void]$list.Add([ordered]@{
-                id             = $gid
-                subject        = Text $a.Subject
-                start          = $start.ToString('yyyy-MM-ddTHH:mm')
-                end            = ([datetime]$a.End).ToString('yyyy-MM-ddTHH:mm')
-                all_day        = [bool]$a.AllDayEvent
-                location       = Text $a.Location
-                organizer      = Text $a.Organizer
-                attendees      = Text $a.RequiredAttendees
-                optional       = Text $a.OptionalAttendees
-                categories     = Text $a.Categories
-                busy           = [int]$a.BusyStatus
-                recurring      = [bool]$a.IsRecurring
-                meeting_status = [int]$a.MeetingStatus
-                body           = $body
-            })
-        } catch { }
-        $a = $found.GetNext()
+            $folder = $ns.GetFolderFromID($c.id, $c.store_id)
+            $stats.after = 0
+            Read-Folder $folder $from $to $list $stats
+            [void]$read.Add($c.name)
+        } catch {
+            $stats.skipped++
+            [void]$stats.errors.Add($c.name + ': ' + $_.Exception.Message)
+        }
     }
     return [ordered]@{
         ok          = $true
@@ -128,13 +206,16 @@ function Get-Calendar([int]$back, [int]$ahead, [int]$syncWait = 0) {
         exported_at = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
         reader      = [bool]$Ciclo
         source      = (Get-Source $ns $cal)
+        calendars   = $calendars
+        skipped     = $stats.skipped
+        errors      = $stats.errors
         items       = $list
     }
 }
 
-function Export-Once([int]$back, [int]$ahead, [int]$syncWait = 0) {
+function Export-Once([int]$back, [int]$ahead, [int]$syncWait = 0, $wanted = @()) {
     try {
-        Write-Json $Out (Get-Calendar $back $ahead $syncWait)
+        Write-Json $Out (Get-Calendar $back $ahead $syncWait $wanted)
         return $true
     } catch {
         $msg = $_.Exception.Message
@@ -169,13 +250,14 @@ try {
             if ((Get-Item $stopFile).LastWriteTime -gt $started) { Remove-Item -Force $stopFile -ErrorAction SilentlyContinue; break }
             Remove-Item -Force $stopFile -ErrorAction SilentlyContinue
         }
-        $back = $DaysBack; $ahead = $DaysAhead; $minutes = 15
+        $back = $DaysBack; $ahead = $DaysAhead; $minutes = 15; $wanted = @()
         if (Test-Path $configFile) {
             try {
                 $cfg = Get-Content -Raw -Encoding UTF8 $configFile | ConvertFrom-Json
                 if ($cfg.days_back) { $back = [int]$cfg.days_back }
                 if ($cfg.days_ahead) { $ahead = [int]$cfg.days_ahead }
                 if ($cfg.minutes) { $minutes = [int]$cfg.minutes }
+                if ($cfg.folders) { $wanted = @($cfg.folders) }
             } catch { }
         }
         $asked = Test-Path $request
@@ -185,7 +267,7 @@ try {
             $wait = 3
             if ($asked) { $wait = 15 }
             if ($last -eq [datetime]::MinValue) { $wait = 30 }
-            if (Export-Once $back $ahead $wait) { $lastOk = Get-Date }
+            if (Export-Once $back $ahead $wait $wanted) { $lastOk = Get-Date }
             $last = Get-Date
         }
         if (((Get-Date) - $lastBeat).TotalSeconds -ge 30) {
