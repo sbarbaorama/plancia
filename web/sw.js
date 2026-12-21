@@ -1,9 +1,19 @@
-// Service worker: tiene in cache solo l'interfaccia (per aprirla anche se il server tarda). I dati passano sempre dal server.
-// L'elenco dei file non serve: si mette in cache ciò che viene caricato, con strategia "prima la rete".
-const CACHE = "plancia-v18";
+// Service worker: conserva l'interfaccia (tutti i file di web/) per aprire l'app anche se il server è spento
+// o tarda a partire. I dati passano sempre dal server. Strategia: prima la rete, poi la copia conservata.
+const CACHE = "plancia-v19";
+const MINIMO = ["/", "/index.html", "/css/app.css", "/js/app.js", "/js/boot.js"];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/index.html", "/css/app.css", "/js/app.js", "/js/boot.js"])).then(() => self.skipWaiting()));
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    let files = MINIMO;
+    try {
+      const r = await fetch("/api/static-files", { cache: "no-store" });
+      if (r.ok) files = (await r.json()).files;
+    } catch { /* si conserva almeno il minimo */ }
+    await cache.addAll(files);
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
@@ -19,6 +29,12 @@ self.addEventListener("fetch", (event) => {
         if (response.ok) { const copy = response.clone(); caches.open(CACHE).then((c) => c.put(event.request, copy)); }
         return response;
       })
-      .catch(() => caches.match(event.request).then((r) => r || caches.match("/index.html"))),
+      .catch(async () => {
+        const hit = await caches.match(event.request, { ignoreSearch: true });
+        if (hit) return hit;
+        // solo le pagine ripiegano sull'interfaccia; uno script mancante non deve ricevere HTML al suo posto
+        if (event.request.mode === "navigate") return (await caches.match("/index.html")) || (await caches.match("/"));
+        return Response.error();
+      }),
   );
 });

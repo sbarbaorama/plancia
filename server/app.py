@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import attachments, auth, backup, crud, esterni, importer, legacy, ops, ricorrenze, rubrica
+from . import attachments, auth, avvio, backup, crud, esterni, importer, legacy, ops, ricorrenze, rubrica
 from .crud import Ctx, Forbidden, NotFound, ValidationError
 from .db import connect, open_db
 from .schema import R, public_schema
@@ -122,6 +122,15 @@ def _date(q, key, default=None):
         return date.fromisoformat(v)
     except ValueError:
         raise ValidationError(f"Data non valida ({key})")
+
+
+@route("GET", r"/api/static-files", public=True)
+def r_static_files(h, conn, q, ctx):
+    """I file dell'interfaccia, che il service worker conserva per aprire l'app anche col server spento."""
+    web = ROOT / "web"
+    files = sorted("/" + p.relative_to(web).as_posix() for p in web.rglob("*")
+                   if p.is_file() and p.name != "sw.js" and p.suffix.lower() in MIME and not p.name.startswith("."))
+    return {"files": ["/", *files]}
 
 
 @route("GET", r"/api/session", public=True)
@@ -896,9 +905,15 @@ def main(argv=None):
                    help="nome con cui i colleghi raggiungono il server (es. plancia.azienda.local); ripetibile")
     p.add_argument("--cert", help="certificato TLS (PEM) per HTTPS")
     p.add_argument("--key", help="chiave privata TLS (PEM)")
+    p.add_argument("--auto", action="store_true", help="avvio dall'attività pianificata: rispetta il fermo chiesto con install.ps1 -Stop")
     args = p.parse_args(argv)
     db_path = Path(args.db)
     _setup_logging(None if args.no_log_file else db_path.parent / "server.log")
+    if args.auto and avvio.stopped_by_user(db_path.parent):
+        log.info("Plancia è stata fermata con install.ps1 -Stop: non si riavvia da sola fino al prossimo riavvio del PC")
+        raise SystemExit(0)
+    if not args.auto:
+        avvio.clear_stop(db_path.parent)  # un avvio a mano toglie il fermo
     if args.host not in ("127.0.0.1", "localhost", "::1") and not args.team:
         log.error("Per accettare connessioni da altri PC serve la modalità team (--team)")
         raise SystemExit(2)

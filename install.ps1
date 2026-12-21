@@ -1,8 +1,13 @@
 # Plancia - installazione su Windows (non servono diritti di amministratore)
 #
-#   powershell -ExecutionPolicy Bypass -File install.ps1             installa e avvia (modalita' personale)
-#   powershell -ExecutionPolicy Bypass -File install.ps1 -Stop       ferma il server
+#   powershell -ExecutionPolicy Bypass -File install.ps1             installa, (ri)avvia e apre il browser
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Stop       ferma il server fino al prossimo riavvio del PC
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall  ferma il server e toglie l'avvio automatico
+#
+# Il server parte da solo quando entri in Windows e viene ricontrollato ogni 5 minuti: se si e' fermato
+# (errore, chiusura per sbaglio) riparte senza che tu debba fare niente. Lo fa un'attivita' pianificata
+# di Windows chiamata "Plancia" (Utilita' di pianificazione); se non si riesce a crearla si usa il
+# collegamento nella cartella Esecuzione automatica, come nelle versioni precedenti.
 #
 # Modalita' team (PC o VM condivisa, vedi docs\TEAM.md):
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Team -AllowedHost plancia.azienda.local -Cert C:\certs\plancia.pem -Key C:\certs\plancia.key
@@ -20,28 +25,49 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$DataDir = Join-Path $Root 'data'
+$StopFile = Join-Path $DataDir 'FERMO'
+$TaskName = 'Plancia'
 $StartupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'Plancia.lnk'
 $LocalLink = Join-Path $Root 'Avvia Plancia.lnk'
 $Scheme = if ($Cert) { 'https' } else { 'http' }
 $Url = "${Scheme}://127.0.0.1:$Port"
 
-function Stop-Plancia {
-    $procs = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" |
-        Where-Object { $_.CommandLine -like '*server.app*' -and $_.CommandLine -like "*--port $Port*" }
-    foreach ($p in $procs) {
-        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
-        Write-Host "Server fermato (PID $($p.ProcessId))."
-    }
-    if (-not $procs) { Write-Host 'Nessun server Plancia in esecuzione su questa porta.' }
+function Get-PlanciaTask {
+    Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 }
 
-if ($Stop) { Stop-Plancia; exit 0 }
+function Stop-Plancia([switch]$Quiet) {
+    if (Get-PlanciaTask) { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue }
+    $procs = @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" |
+        Where-Object { $_.CommandLine -like '*server.app*' -and $_.CommandLine -like "*--port $Port*" })
+    foreach ($p in $procs) {
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+        if (-not $Quiet) { Write-Host "Server fermato (PID $($p.ProcessId))." }
+    }
+    if (-not $procs -and -not $Quiet) { Write-Host 'Nessun server Plancia in esecuzione su questa porta.' }
+}
+
+if ($Stop) {
+    # Il fermo vale fino al prossimo riavvio del PC: i controlli automatici lo rispettano.
+    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    Set-Content -Path $StopFile -Value "Fermato con install.ps1 -Stop il $(Get-Date -Format 'yyyy-MM-dd HH:mm')" -Encoding UTF8
+    Stop-Plancia
+    Write-Host 'Plancia resta ferma fino al prossimo riavvio del PC.'
+    Write-Host 'Per riavviarla prima: install.ps1 (senza opzioni) oppure il collegamento "Avvia Plancia" nella cartella.'
+    exit 0
+}
 
 if ($Uninstall) {
     Stop-Plancia
+    if (Get-PlanciaTask) {
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        Write-Host "Attivita' pianificata '$TaskName' rimossa."
+    }
     foreach ($link in @($StartupLink, $LocalLink)) {
         if (Test-Path $link) { Remove-Item $link -Force; Write-Host "Rimosso: $link" }
     }
+    if (Test-Path $StopFile) { Remove-Item $StopFile -Force }
     Write-Host 'Avvio automatico rimosso. I dati in data\ e i backup sono rimasti dove erano.'
     exit 0
 }
@@ -79,25 +105,58 @@ if ($Team) {
     if ($Cert) { $serverArgs += @('--cert', $Cert, '--key', $Key) }
 }
 $argLine = ($serverArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+# l'avvio automatico usa --auto: rispetta il fermo chiesto con -Stop
+$autoArgLine = "$argLine --auto"
 
-# --- 3. Cartella dati e collegamenti (avvio automatico + avvio manuale)
-New-Item -ItemType Directory -Force -Path (Join-Path $Root 'data') | Out-Null
+# --- 3. Avvio automatico: attivita' pianificata (all'accesso e controllo ogni 5 minuti)
+New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+$user = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
+$taskOk = $false
+try {
+    $action = New-ScheduledTaskAction -Execute $pythonw -Argument $autoArgLine -WorkingDirectory $Root
+    $atLogon = New-ScheduledTaskTrigger -AtLogOn -User $user
+    # da subito e poi ogni 5 minuti, per sempre: se il server e' gia' attivo il controllo non fa niente
+    $check = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+        -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1)
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($atLogon, $check) -Settings $settings `
+        -Principal $principal -Description 'Plancia: avvia il server quando entri in Windows e lo riavvia se si ferma.' -Force | Out-Null
+    $taskOk = $true
+    # il vecchio collegamento nell'avvio automatico non serve piu' (farebbe un doppio avvio)
+    if (Test-Path $StartupLink) { Remove-Item $StartupLink -Force }
+    Write-Host "Avvio automatico: attivita' pianificata '$TaskName' (all'accesso, con controllo ogni 5 minuti)."
+} catch {
+    Write-Host "Attivita' pianificata non creata ($($_.Exception.Message))." -ForegroundColor Yellow
+    Write-Host 'Uso il collegamento nella cartella Esecuzione automatica: il server parte all''accesso ma non viene ricontrollato.' -ForegroundColor Yellow
+}
+
+# collegamenti: "Avvia Plancia" nella cartella (avvio a mano, toglie il fermo) e, se serve, quello nell'avvio automatico
 $shell = New-Object -ComObject WScript.Shell
-foreach ($link in @($StartupLink, $LocalLink)) {
-    $lnk = $shell.CreateShortcut($link)
+$links = @(@{ Path = $LocalLink; Args = $argLine })
+if (-not $taskOk) { $links += @{ Path = $StartupLink; Args = $autoArgLine } }
+foreach ($l in $links) {
+    $lnk = $shell.CreateShortcut($l.Path)
     $lnk.TargetPath = $pythonw
-    $lnk.Arguments = $argLine
+    $lnk.Arguments = $l.Args
     $lnk.WorkingDirectory = $Root
     $lnk.IconLocation = "$pythonw,0"
     $lnk.Description = 'Plancia - server'
     $lnk.Save()
 }
-Write-Host "Avvio automatico configurato: $StartupLink"
 
-# --- 4. Avvio (se e' gia' in esecuzione, il secondo avvio esce da solo)
-Start-Process -FilePath $pythonw -ArgumentList $serverArgs -WorkingDirectory $Root -WindowStyle Hidden
+# --- 4. (Ri)avvio: si ferma il server in esecuzione, cosi' dopo un aggiornamento parte la versione nuova
+Stop-Plancia -Quiet
+if (Test-Path $StopFile) { Remove-Item $StopFile -Force }
+Start-Sleep -Milliseconds 500
+if ($taskOk) {
+    Start-ScheduledTask -TaskName $TaskName
+} else {
+    Start-Process -FilePath $pythonw -ArgumentList $serverArgs -WorkingDirectory $Root -WindowStyle Hidden
+}
 $ok = $false
-for ($i = 0; $i -lt 20; $i++) {
+for ($i = 0; $i -lt 30; $i++) {
     Start-Sleep -Milliseconds 500
     try {
         if ($Cert) { [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
@@ -107,7 +166,7 @@ for ($i = 0; $i -lt 20; $i++) {
     } catch { }
 }
 if (-not $ok) {
-    Write-Host "Il server non risponde. Controlla il log: $(Join-Path $Root 'data\server.log')" -ForegroundColor Red
+    Write-Host "Il server non risponde. Controlla il log: $(Join-Path $DataDir 'server.log')" -ForegroundColor Red
     exit 1
 }
 

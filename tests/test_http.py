@@ -51,6 +51,16 @@ class ServerCase(unittest.TestCase):
 
 
 class PersonalTest(ServerCase):
+    def test_static_files_for_service_worker(self):
+        s, r = self.req("GET", "/api/static-files", headers={"X-Plancia": None})
+        self.assertEqual(s, 200)
+        files = r["files"]
+        self.assertIn("/", files)
+        self.assertIn("/js/app.js", files)
+        self.assertIn("/css/app.css", files)
+        self.assertNotIn("/sw.js", files)
+        self.assertTrue(all(f.startswith("/") and ".." not in f for f in files))
+
     def test_crud_flow(self):
         s, cu = self.req("POST", "/api/customers", {"name": "Acme", "code": "ACM"})
         self.assertEqual(s, 201)
