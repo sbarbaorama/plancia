@@ -89,7 +89,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Stop        # ferma il ser
 powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall   # ferma e toglie l'avvio automatico
 ```
 
-- Dopo un **aggiornamento** basta rilanciare `install.ps1`: ferma il server in esecuzione e avvia la versione nuova.
+- **Aggiornare** all'ultima versione: `powershell -ExecutionPolicy Bypass -File aggiorna.ps1`. Scarica il codice nuovo da GitHub (o fa `git pull` se la cartella è un clone), lo copia sopra quello vecchio senza toccare `data` e `backups` e riavvia. Se hai aggiornato i file a mano, basta rilanciare `install.ps1`: ferma il server in esecuzione e avvia la versione nuova.
+- `install.ps1` mette sul **Desktop** l'icona **Plancia**, che apre l'app nel browser predefinito (anche Firefox); `-Uninstall` la toglie.
 - Con **-Stop** il controllo automatico non lo riaccende finché non riavvii il PC; per riaccenderlo prima usa `install.ps1` o il collegamento *Avvia Plancia* nella cartella.
 - L'attività si vede in *Utilità di pianificazione* → *Libreria Utilità di pianificazione* → *Plancia*.
 
