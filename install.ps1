@@ -68,6 +68,33 @@ if ($Uninstall) {
     exit 0
 }
 
+# --- 0. Va lanciato come l'utente che usa Windows (e Outlook), non con un altro account amministratore:
+# altrimenti Plancia gira come un altro utente e non puo' leggere il calendario di Outlook (errore 80080005).
+$me = [Security.Principal.WindowsIdentity]::GetCurrent()
+$isAdmin = ([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$desktopOwner = ''
+try {
+    $ex = Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop | Where-Object { $_.SessionId -eq $sessionId } | Select-Object -First 1
+    if ($ex) {
+        $o = Invoke-CimMethod -InputObject $ex -MethodName GetOwner -ErrorAction Stop
+        if ($o.User) { $desktopOwner = "$($o.Domain)\$($o.User)" }
+    }
+} catch { }
+if ($desktopOwner -and ($desktopOwner -ne $me.Name)) {
+    Write-Host ''
+    Write-Host "Questo PowerShell gira come '$($me.Name)', ma Windows e Outlook sono di '$desktopOwner'." -ForegroundColor Red
+    Write-Host 'Plancia va installata come il tuo utente: chiudi questa finestra e apri un PowerShell normale' -ForegroundColor Red
+    Write-Host '(NON "Esegui come amministratore"), poi rilancia lo stesso comando.' -ForegroundColor Red
+    Write-Host ''
+    Write-Host "Se prima hai installato Plancia come '$($me.Name)', da QUESTA finestra togli quell'installazione con:" -ForegroundColor Yellow
+    Write-Host "  powershell -ExecutionPolicy Bypass -File `"$($MyInvocation.MyCommand.Path)`" -Uninstall" -ForegroundColor Yellow
+    exit 1
+}
+if ($isAdmin -and -not $Uninstall -and -not $Stop) {
+    Write-Host 'Nota: PowerShell e'' aperto "come amministratore". Non serve: Plancia partira'' comunque con i permessi normali.' -ForegroundColor Yellow
+}
+
 # --- 1. Python 3.11 o successivo
 $probe = "import sys, pathlib; print(sys.version_info >= (3, 11)); print(pathlib.Path(sys.executable).with_name('pythonw.exe'))"
 $info = $null

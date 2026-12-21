@@ -18,6 +18,23 @@ function Write-Result($obj) {
     Move-Item -Force -LiteralPath $tmp -Destination $Out
 }
 
+# chi sta girando: serve a capire gli errori COM (Plancia e Outlook con utenti o permessi diversi)
+function Get-Diag {
+    $d = [ordered]@{}
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $d.user = $id.Name
+        $d.elevated = ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        $d.session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+        $d.outlook = @(Get-CimInstance Win32_Process -Filter "Name='OUTLOOK.EXE'" -ErrorAction SilentlyContinue | ForEach-Object {
+            $owner = ''
+            try { $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction Stop; if ($o.User) { $owner = "$($o.Domain)\$($o.User)" } } catch { }
+            [ordered]@{ session = $_.SessionId; owner = $owner }
+        })
+    } catch { }
+    return $d
+}
+
 function Text($v) {
     if ($null -eq $v) { return '' }
     return [string]$v
@@ -79,6 +96,7 @@ try {
     })
     exit 0
 } catch {
-    Write-Result ([ordered]@{ ok = $false; error = $_.Exception.Message; items = @() })
+    $msg = $_.Exception.Message
+    Write-Result ([ordered]@{ ok = $false; error = $msg; diag = (Get-Diag); items = @() })
     exit 1
 }
