@@ -156,6 +156,7 @@ export async function render(root, ctx) {
       h("label", { class: "check small" }, h("input", { type: "checkbox", checked: layout.weatherChip, onchange: (e) => { layout.weatherChip = e.target.checked; persist(); } }), "Meteo compatto"),
       h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: async () => { if (await resetLayout()) rerender(); } }, "Ripristina")) : null,
     d.last_backup_error ? h("div", { class: "banner danger" }, `Backup non riuscito: ${d.last_backup_error}. `, h("a", { href: "#/impostazioni" }, "Controlla le impostazioni"))
+      : d.last_backup_check && d.last_backup_check !== "ok" ? h("div", { class: "banner danger" }, `L'ultimo backup non ha superato il controllo: ${d.last_backup_check}. `, h("a", { href: "#/impostazioni" }, "Fai un backup nuovo"))
       : d.backup_stale ? h("div", { class: "banner warn" }, `Ultimo backup: ${d.last_backup ? fmtDate(d.last_backup) : "mai"}. `, h("a", { href: "#/impostazioni" }, "Fai un backup ora")) : null,
     h("div", { class: `home${editing ? " editing" : ""}` },
       zoneNode("top", "home-top"),

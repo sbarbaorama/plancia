@@ -14,7 +14,8 @@
 param(
     [switch]$Uninstall,
     [switch]$Stop,
-    [int]$Port = 8770
+    [int]$Port = 8770,
+    [switch]$NoBrowser
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,6 +91,22 @@ $pythonw = $info[1]
 if (-not (Test-Path $pythonw)) {
     Write-Host "pythonw.exe non trovato accanto a python.exe ($pythonw)." -ForegroundColor Red
     exit 1
+}
+
+# --- 1b. Componente per i backup cifrati (facoltativo: senza, i backup restano in chiaro)
+$python = Join-Path (Split-Path -Parent $pythonw) 'python.exe'
+if (Test-Path $python) {
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & $python -c "import cryptography" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host 'Installo il componente per i backup cifrati (cryptography)...'
+        & $python -m pip install --user --quiet --disable-pip-version-check cryptography 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host 'Componente non installato: i backup cifrati non saranno disponibili (il resto funziona).' -ForegroundColor Yellow
+        }
+    }
+    $ErrorActionPreference = $old
 }
 
 # --- 2. Argomenti del server
@@ -171,5 +188,7 @@ if (-not $ok) {
 
 Write-Host ''
 Write-Host "Plancia e' attiva su $Url" -ForegroundColor Green
-Write-Host 'Per installarla come app: apri il link in Chrome o Edge e clicca l''icona "Installa" nella barra degli indirizzi.'
-Start-Process $Url
+if (-not $NoBrowser) {
+    Write-Host 'Per aprirla: icona "Plancia" sul Desktop (o il link qui sopra nel browser).'
+    Start-Process $Url
+}

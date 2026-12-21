@@ -2,6 +2,7 @@
 import { ApiError, get, post, setHandlers } from "./api.js";
 import { emit, newMenu, openTaskEditor, stopTimer } from "./editors.js";
 import { openImportPanel, initDropImport } from "./importa.js";
+import { updateBadge } from "./manutenzione.js";
 import { openPalette } from "./palette.js";
 import {
   clear, closePanel, debounce, fmtMin, h, icon, loadSchema, panelOpen, showError, store, toast,
@@ -270,6 +271,7 @@ async function init() {
   });
   route();
   refreshCounts();
+  setTimeout(updateBadge, 4000);
   setInterval(refreshCounts, 120000);
   setInterval(checkReminders, 300000);
   setTimeout(checkReminders, 5000);

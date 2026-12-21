@@ -3,6 +3,7 @@ import { del, get, post, put } from "../api.js";
 import { BASE_THEMES, THEMES, applyTheme, previewTheme } from "../app.js";
 import { extrasSettings } from "../esterni.js";
 import { homeSettingsCard } from "../home.js";
+import { backupCard, versionCard } from "../manutenzione.js";
 import { FONT_AREAS, fontControls } from "../fonts.js";
 import { openEditor } from "../form.js";
 import {
@@ -53,19 +54,6 @@ export async function render(root, ctx) {
       } }, "Attiva nel browser") : null),
     h("p", { class: "hint" }, "Le notifiche arrivano mentre Plancia è aperta (anche ridotta a icona).")));
 
-  const backupForm = h("form", { class: "card-body form" },
-    h("label", { class: "field" }, "Cartella dei backup", h("input", { name: "backup_dir", value: s.backup_dir, placeholder: s.backup_dir_effective }),
-      h("span", { class: "hint" }, "Consiglio: una cartella dentro OneDrive, così ogni backup va anche online. Ora: ", h("span", { class: "mono" }, s.backup_dir_effective))),
-    h("label", { class: "field", style: { maxWidth: "220px" } }, "Giorni da conservare", h("input", { name: "retention_days", type: "number", min: 1, max: 3650, value: s.retention_days })),
-    h("div", { class: "row" },
-      h("button", { class: "btn btn-primary", type: "submit" }, "Salva"),
-      h("button", { class: "btn", type: "button", onclick: async () => {
-        try { await post("/api/backup"); toast("Backup creato", "ok"); reload(); } catch (err) { showError(err); }
-      } }, "Fai un backup adesso"),
-      h("span", { class: "small muted" }, s.last_backup ? `Ultimo backup: ${fmtDate(s.last_backup, { year: true })}` : "Nessun backup ancora"),
-      s.last_backup_error ? badge(`Errore: ${s.last_backup_error}`, "danger") : null));
-  backupForm.addEventListener("submit", (e) => { e.preventDefault(); save(Object.fromEntries(new FormData(backupForm))); });
-
   const fileIn = h("input", { type: "file", accept: ".json", hidden: true, onchange: async (e) => {
     const f = e.target.files[0];
     if (!f) return;
@@ -90,8 +78,8 @@ export async function render(root, ctx) {
         card("Carattere dei documenti", h("div", { class: "card-body stack" },
           h("p", { class: "hint" }, "Tipo e dimensione del testo nei campi e nella stampa. La scelta vale su questo PC; si cambia anche dal pulsante «Aa» dentro verbali, consulenze e procedure."),
           FONT_AREAS.map(([k, l]) => h("div", { class: "stack", style: { gap: "4px" } }, h("b", { class: "small" }, l), fontControls(k))))),
-        card("Giornata", dayForm), notif, await companiesCard(reload), card("Backup", backupForm)),
-      h("div", { class: "col-side" }, extrasSettings(s, reload), data,
+        card("Giornata", dayForm), notif, await companiesCard(reload), backupCard(s, reload)),
+      h("div", { class: "col-side" }, versionCard(), extrasSettings(s, reload), data,
         card("Scorciatoie", h("div", { class: "card-body small stack", style: { gap: "6px" } },
           h("div", {}, h("kbd", {}, "Ctrl K"), " palette: cerca, vai a, crea («task @SIGLA titolo ven»)"),
           h("div", {}, h("kbd", {}, "N"), " nuovo task"), h("div", {}, h("kbd", {}, "/"), " cerca"),

@@ -17,12 +17,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import attachments, auth, avvio, backup, crud, esterni, importer, ops, ricorrenze, rubrica
+from . import attachments, auth, avvio, backup, crud, esterni, importer, ops, ricorrenze, rubrica, versione
 from .crud import Forbidden, NotFound, ValidationError
 from .db import connect, open_db
 from .schema import R, public_schema
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PORT = 8770
 MAX_JSON = 60 * 1024 * 1024
@@ -127,7 +127,23 @@ def r_static_files(h, conn, q, ctx):
 @route("GET", r"/api/session", public=True)
 def r_session(h, conn, q, ctx):
     return {"mode": "personale", "user": auth.public_user(dict(conn.execute("SELECT * FROM users WHERE id = 1").fetchone())),
-            "version": VERSION}
+            "version": VERSION, "installed": versione.installed(ROOT, h.cfg.db_path.parent)}
+
+
+# versione e aggiornamenti
+@route("GET", r"/api/update/check")
+def r_update_check(h, conn, q, ctx):
+    return versione.check(ROOT, h.cfg.db_path.parent, refresh=q.get("refresh") == "1")
+
+
+@route("POST", r"/api/update/run")
+def r_update_run(h, conn, q, ctx):
+    return versione.run_update(ROOT)
+
+
+@route("GET", r"/api/update/log")
+def r_update_log(h, conn, q, ctx):
+    return {"log": versione.update_log(h.cfg.db_path.parent)}
 
 
 @route("GET", r"/api/schema")
@@ -139,6 +155,9 @@ def r_schema(h, conn, q, ctx):
 def r_settings(h, conn, q, ctx):
     s = ops.get_settings(conn)
     s["backup_dir_effective"] = str(backup.backup_dir(conn))
+    for k in ops.SECRET_SETTINGS:
+        s.pop(k, None)
+    s["encryption_available"] = backup.cifratura.available()
     return s
 
 
@@ -490,6 +509,34 @@ def r_import(h, conn, q, ctx):
     if safety["error"]:
         raise ValidationError(f"Import annullato: il backup preliminare non è riuscito ({safety['error']})")
     return {"counts": backup.import_data(conn, data)}
+
+
+@route("GET", r"/api/backups")
+def r_backups(h, conn, q, ctx):
+    return backup.list_backups(conn)
+
+
+@route("POST", r"/api/backups/verify")
+def r_backup_verify(h, conn, q, ctx):
+    b = h.body()
+    return backup.verify_backup(conn, b.get("name"), b.get("password") or None)
+
+
+@route("POST", r"/api/backups/restore")
+def r_backup_restore(h, conn, q, ctx):
+    b = h.body()
+    return backup.restore_backup(conn, h.cfg.db_path, b.get("name"), b.get("password") or None)
+
+
+@route("POST", r"/api/backups/encryption")
+def r_backup_encryption(h, conn, q, ctx):
+    b = h.body()
+    return backup.set_encryption(conn, b.get("password"), bool(b.get("enabled", True)))
+
+
+@route("POST", r"/api/backups/delete_plain")
+def r_backup_delete_plain(h, conn, q, ctx):
+    return {"deleted": backup.delete_plain_backups(conn)}
 
 
 @route("POST", r"/api/backup", admin=True)
