@@ -49,10 +49,39 @@ function Text($v) {
     return [string]$v
 }
 
-function Get-Calendar([int]$back, [int]$ahead) {
-    if ($null -eq $script:ol) { $script:ol = New-Object -ComObject Outlook.Application }
+# da dove legge: profilo, casella, modo di connessione (serve a capire un calendario non aggiornato)
+function Get-Source($ns, $cal) {
+    $s = [ordered]@{}
+    try { $s.profile = Text $ns.CurrentProfileName } catch { }
+    try { $s.mode = [int]$ns.ExchangeConnectionMode } catch { }
+    try { $s.offline = [bool]$ns.Offline } catch { }
+    try { $s.store = Text $cal.Store.DisplayName } catch { }
+    try { $s.store_file = Text $cal.Store.FilePath } catch { }
+    try { $s.cached = [bool]$cal.Store.IsCachedExchange } catch { }
+    try { $s.folder = Text $cal.FolderPath } catch { }
+    try {
+        $s.accounts = @(foreach ($acc in $ns.Accounts) { Text $acc.SmtpAddress })
+    } catch { }
+    return $s
+}
+
+# chiede a Outlook di sincronizzarsi con il server di posta (senza, aperto in background, puo' restare indietro)
+function Request-Sync($ns) {
+    try { $ns.SendAndReceive($false) } catch { }
+    try {
+        foreach ($so in $ns.SyncObjects) { try { $so.Start() } catch { } }
+    } catch { }
+}
+
+function Get-Calendar([int]$back, [int]$ahead, [int]$syncWait = 0) {
+    if ($null -eq $script:ol) {
+        $script:ol = New-Object -ComObject Outlook.Application
+        try { $script:ol.GetNamespace('MAPI').Logon('', '', $false, $false) } catch { }
+    }
     $ns = $script:ol.GetNamespace('MAPI')
     $cal = $ns.GetDefaultFolder(9)   # 9 = calendario
+    Request-Sync $ns
+    if ($syncWait -gt 0) { Start-Sleep -Seconds $syncWait }
     $items = $cal.Items
     $items.Sort('[Start]')
     $items.IncludeRecurrences = $true
@@ -98,13 +127,14 @@ function Get-Calendar([int]$back, [int]$ahead) {
         to          = $to.AddDays(-1).ToString('yyyy-MM-dd')
         exported_at = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
         reader      = [bool]$Ciclo
+        source      = (Get-Source $ns $cal)
         items       = $list
     }
 }
 
-function Export-Once([int]$back, [int]$ahead) {
+function Export-Once([int]$back, [int]$ahead, [int]$syncWait = 0) {
     try {
-        Write-Json $Out (Get-Calendar $back $ahead)
+        Write-Json $Out (Get-Calendar $back $ahead $syncWait)
         return $true
     } catch {
         $msg = $_.Exception.Message
@@ -115,7 +145,7 @@ function Export-Once([int]$back, [int]$ahead) {
 }
 
 if (-not $Ciclo) {
-    if (Export-Once $DaysBack $DaysAhead) { exit 0 } else { exit 1 }
+    if (Export-Once $DaysBack $DaysAhead 10) { exit 0 } else { exit 1 }
 }
 
 # --- lettore: un solo processo alla volta
@@ -151,7 +181,11 @@ try {
         $asked = Test-Path $request
         if ($asked -or ((Get-Date) - $last).TotalMinutes -ge $minutes) {
             if ($asked) { Remove-Item -Force $request -ErrorAction SilentlyContinue }
-            if (Export-Once $back $ahead) { $lastOk = Get-Date }
+            # su richiesta (Aggiorna adesso) aspetta che la sincronizzazione appena chiesta arrivi
+            $wait = 3
+            if ($asked) { $wait = 15 }
+            if ($last -eq [datetime]::MinValue) { $wait = 30 }
+            if (Export-Once $back $ahead $wait) { $lastOk = Get-Date }
             $last = Get-Date
         }
         if (((Get-Date) - $lastBeat).TotalSeconds -ge 30) {

@@ -158,5 +158,18 @@ class OutlookTest(unittest.TestCase):
         self.assertIn("\r\n", vbs)
         self.assertIn(", 0, False", vbs)
 
+    def test_fonte_del_calendario(self):
+        src = {"profile": "Outlook", "mode": 700, "store": "rossi@ditta.it", "store_file": "C:\\x\\rossi.ost", "accounts": ["rossi@ditta.it"]}
+        text, warn = outlook.describe_source(src)
+        self.assertIn("rossi@ditta.it", text)
+        self.assertIsNone(warn)
+        self.assertIn("offline", outlook.describe_source({**src, "mode": 400})[1])
+        self.assertIn(".pst", outlook.describe_source({**src, "store_file": "D:\\Archivio.PST"})[1])
+        self.assertEqual(outlook.describe_source(None), (None, None))
+        outlook.sync(self.conn, self.tmp, runner=lambda *a: {**payload(self.items), "source": {**src, "offline": True}}, today=TODAY)
+        s = ops.get_settings(self.conn)
+        self.assertIn("rossi@ditta.it", s["outlook_source"])
+        self.assertIn("offline", s["outlook_warning"])
+
 if __name__ == "__main__":
     unittest.main()

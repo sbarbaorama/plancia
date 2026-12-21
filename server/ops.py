@@ -39,6 +39,8 @@ SETTINGS_DEFAULTS = {
     "outlook_last_sync": None,
     "outlook_last_error": None,
     "outlook_count": 0,
+    "outlook_source": None,      # da dove legge il lettore (profilo, casella)
+    "outlook_warning": None,     # avviso sulla fonte (offline, file PST, ...)
 }
 SECRET_SETTINGS = ("backup_key", "backup_salt")
 THEMES = ("auto", "chiaro", "scuro", "salvia", "lavanda", "sabbia", "cobalto", "corallo", "smeraldo")
