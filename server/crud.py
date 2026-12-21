@@ -429,6 +429,20 @@ def _finalize(conn, resource, record, old=None):
             raise ValidationError("L'inizio non può essere dopo la scadenza")
         if record.get("linked_consultation_id") and old.get("kind") == "consulenza":
             raise ValidationError("Questo task è già una consulenza: non si collega a un'altra")
+    elif resource == "consultant_orders":
+        consultant = record.get("consultant_id", old.get("consultant_id"))
+        company = record.get("company_id", old.get("company_id"))
+        if not consultant and not company:
+            raise ValidationError("Scegli il consulente oppure la società del contratto")
+        if consultant and "consultant_id" in record and not company:
+            # la società si ricava dal consulente
+            row = conn.execute("SELECT cm.id FROM companies cm JOIN contacts co ON casefold(cm.name) = casefold(trim(co.company)) "
+                               "WHERE co.id = ?", (consultant,)).fetchone()
+            if row:
+                record["company_id"] = row[0]
+        d_from, d_to = record.get("date_from", old.get("date_from")), record.get("date_to", old.get("date_to"))
+        if d_from and d_to and d_from > d_to:
+            raise ValidationError("La data di fine del contratto è prima dell'inizio")
     elif resource == "events":
         start, end = record.get("start", old.get("start")), record.get("end", old.get("end"))
         if start and end and end < start:

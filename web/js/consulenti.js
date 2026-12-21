@@ -50,6 +50,26 @@ export function orderBar(o) {
       u.hours_planned && total ? h("span", { class: "muted" }, `dopo le pianificate: ${hours(u.hours_residual_after_planned)}`) : null));
 }
 
+/** Un contratto con periodo, budget, barra e (se è della società) le ore di ogni consulente. */
+export function orderBlock(o, reload, { me = null } = {}) {
+  const u = o.usage || {};
+  return h("div", { class: "order-row", onclick: () => openOrderEditor(o, { onSave: reload }) },
+    h("div", { class: "row", style: { flexWrap: "wrap" } }, h("b", { style: { flex: 1 } }, o.title),
+      o.shared ? badge(`contratto unico ${o.company_name || "della società"}`, "accent") : o.consultant_name && !me ? badge(o.consultant_name) : null,
+      u.state === "scaduto" ? badge("concluso") : u.state === "futuro" ? badge("non ancora iniziato", "info") : badge("attivo", "ok"),
+      o.attachments_count ? badge(`${o.attachments_count} allegati`, "accent") : badge("contratto da allegare", "warn")),
+    h("div", { class: "row small muted", style: { flexWrap: "wrap" } },
+      h("span", {}, o.date_from || o.date_to ? `${o.date_from ? fmtDate(o.date_from, { year: true }) : "…"} – ${o.date_to ? fmtDate(o.date_to, { year: true }) : "…"}` : "senza periodo"),
+      o.budget_kind === "euro" ? h("span", {}, `${euro(o.amount_total)}${o.hourly_rate ? ` · ${euro(o.hourly_rate)}/h` : " · manca la tariffa oraria"}`)
+        : h("span", {}, `${hours(o.hours_total)}${o.hourly_rate ? ` · ${euro(o.hourly_rate)}/h` : ""}`),
+      customerChip(o), h("span", {}, `${u.consultations || 0} consulenze`),
+      me && o.shared ? h("span", {}, `di cui sue: ${hours(u.mine_done)}`) : null),
+    orderBar(o),
+    o.shared && (u.by_consultant || []).length && !me ? h("div", { class: "row small", style: { flexWrap: "wrap", gap: "4px 14px" } },
+      u.by_consultant.map((p) => h("span", {}, h("a", { href: `#/consulenze/consulente/${p.id}`, onclick: (e) => e.stopPropagation() }, p.name), ": ",
+        h("b", {}, hours(p.hours_done)), p.hours_planned ? h("span", { class: "muted" }, ` + ${hours(p.hours_planned)} pianificate`) : null))) : null);
+}
+
 export function openOrderEditor(order, { prefill = {}, onSave } = {}) {
   return openEditor("consultant_orders", order, {
     prefill, onSave, wide: false,
@@ -63,9 +83,10 @@ export function openOrderEditor(order, { prefill = {}, onSave } = {}) {
       };
       kind.addEventListener("change", sync);
       sync();
-      return h("p", { class: "hint" }, "Le ore delle consulenze di questo consulente contano sull'ordine che ne copre la data "
-        + "(o su quello scelto nella consulenza). Con il budget in euro serve la tariffa oraria per calcolare il residuo. "
-        + "Il contratto o l'ordine firmato si allega qui sotto, dopo aver creato l'ordine.");
+      return h("p", { class: "hint" }, "Contratto di un consulente: scegli il consulente. Contratto unico della società, su cui girano "
+        + "più consulenti: scegli la società e lascia vuoto il consulente. Le ore di ogni consulenza contano sul contratto che ne copre "
+        + "la data (prima quello del consulente, poi quello della sua società) o su quello scelto nella consulenza. "
+        + "Con il budget in euro serve la tariffa oraria per calcolare il residuo. Il contratto firmato si allega qui sotto, dopo averlo creato.");
     },
   });
 }
@@ -143,25 +164,101 @@ export function templatesView(tpls, reload) {
       h("button", { class: "btn btn-sm", type: "button", onclick: (e) => { e.stopPropagation(); newFromTemplate(t, reload); } }, icon("plus"), "Crea consulenza"))))];
 }
 
-// ------------------------------------------------------------------ elenco dei consulenti
-export async function consultantsOverview(items, reload) {
-  const contacts = await loadContacts();
-  const ids = new Set([...contacts.filter((c) => c.is_consultant).map((c) => c.id), ...items.map((c) => c.consultant_id).filter(Boolean)]);
-  const list = contacts.filter((c) => ids.has(c.id));
-  if (!list.length) return h("div", { class: "card" }, h("div", { class: "empty" }, "Nessun consulente. Sono i contatti con la casella «Consulente»."));
-  const summaries = await Promise.all(list.map((c) => get(`/api/consultants/${c.id}`).catch(() => null)));
-  return h("div", { class: "grid", style: { gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))" } },
-    summaries.filter(Boolean).map((s) => {
-      const active = s.orders.filter((o) => o.usage.state === "attivo");
-      const next = s.consultations.filter((c) => c.date_start >= todayISO() && c.status !== "chiusa").sort((a, b) => a.date_start.localeCompare(b.date_start))[0];
-      return h("a", { class: "card card-pad consultant-tile", href: `#/consulenze/consulente/${s.contact.id}` },
-        h("div", { class: "row" }, h("b", { style: { flex: 1 } }, s.contact.name), s.contact.company ? h("span", { class: "small muted" }, s.contact.company) : null),
-        h("div", { class: "row small muted", style: { flexWrap: "wrap" } },
-          h("span", {}, `${hours(s.totals.hours_done_year)} quest'anno`), h("span", {}, `${num(s.hours_per_day)} h/giornata`),
-          next ? h("span", {}, `prossima: ${fmtDate(next.date_start, { weekday: true })}`) : null),
-        active.length ? active.map((o) => h("div", { class: "stack", style: { gap: "4px" } }, h("div", { class: "small", style: { fontWeight: 600 } }, o.title), orderBar(o)))
-          : h("div", { class: "small muted" }, s.orders.length ? "Nessun ordine attivo oggi" : "Nessun ordine registrato"));
-    }));
+// ------------------------------------------------------------------ società e consulenti
+function consultantTile(s) {
+  const active = s.orders.filter((o) => o.usage.state === "attivo");
+  return h("a", { class: "card card-pad consultant-tile", href: `#/consulenze/consulente/${s.contact.id}` },
+    h("div", { class: "row" }, h("b", { style: { flex: 1 } }, s.contact.name)),
+    h("div", { class: "row small muted", style: { flexWrap: "wrap" } },
+      h("span", {}, `${hours(s.totals.hours_done_year)} quest'anno`), h("span", {}, `${num(s.hours_per_day)} h/giornata`),
+      s.totals.next_date ? h("span", {}, `prossima: ${fmtDate(s.totals.next_date, { weekday: true })}`) : null),
+    active.length ? active.map((o) => h("div", { class: "stack", style: { gap: "4px" } }, h("div", { class: "small", style: { fontWeight: 600 } }, o.title), orderBar(o)))
+      : h("div", { class: "small muted" }, s.orders.length ? "Nessun ordine attivo oggi" : "Nessun ordine registrato"));
+}
+
+function companyTile(s) {
+  const active = s.orders.filter((o) => o.usage.state === "attivo");
+  return h("a", { class: "card card-pad consultant-tile", href: `#/consulenze/societa/${s.company.id}` },
+    h("div", { class: "row" }, icon("contatti"), h("b", { style: { flex: 1 } }, s.company.name),
+      h("span", { class: "small muted" }, `${s.consultants.length} consulent${s.consultants.length === 1 ? "e" : "i"}`)),
+    h("div", { class: "small muted" }, s.consultants.map((c) => c.name).join(", ") || "Nessun consulente"),
+    h("div", { class: "row small muted", style: { flexWrap: "wrap" } },
+      h("span", {}, `${hours(s.totals.hours_done_year)} quest'anno`),
+      s.totals.next_date ? h("span", {}, `prossima: ${fmtDate(s.totals.next_date, { weekday: true })}`) : null),
+    active.length ? active.map((o) => h("div", { class: "stack", style: { gap: "4px" } },
+      h("div", { class: "small", style: { fontWeight: 600 } }, o.title, o.shared ? " · unico" : o.consultant_name ? ` · ${o.consultant_name}` : ""), orderBar(o)))
+      : h("div", { class: "small muted" }, s.orders.length ? "Nessun contratto attivo oggi" : "Nessun contratto registrato"));
+}
+
+/** Pagina Consulenze → «Società e consulenti»: una scheda per società (con i suoi contratti) e i consulenti senza società. */
+export async function consultantsOverview() {
+  const d = await get("/api/consulting");
+  if (!d.companies.length && !d.without_company.length) {
+    return h("div", { class: "card" }, h("div", { class: "empty" }, "Nessun consulente. Sono i contatti con la casella «Consulente»; la società è la loro azienda."));
+  }
+  const grid = (nodes) => h("div", { class: "grid", style: { gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))" } }, nodes);
+  return [
+    d.companies.length ? [h("div", { class: "group-title" }, `Società · ${d.companies.length}`), grid(d.companies.map(companyTile))] : null,
+    d.without_company.length ? [h("div", { class: "group-title" }, `Consulenti senza società · ${d.without_company.length}`),
+      h("p", { class: "hint" }, "Per raggrupparli scrivi l'azienda nel contatto del consulente."), grid(d.without_company.map(consultantTile))] : null,
+  ];
+}
+
+// ------------------------------------------------------------------ pagina della società
+export async function renderCompany(root, ctx, id, { openConsultation }) {
+  const s = await get(`/api/consulting/companies/${id}`);
+  if (!ctx.isCurrent()) return;
+  const reload = () => renderCompany(root, { ...ctx, refresh: true }, id, { openConsultation });
+  const today = todayISO();
+  const shared = s.orders.filter((o) => o.shared);
+  const own = s.orders.filter((o) => !o.shared);
+  const contracts = card("Contratti", h("div", { class: "card-body stack" },
+    shared.length ? [h("div", { class: "group-title" }, "Unici per la società (più consulenti)"), ...shared.map((o) => orderBlock(o, reload))] : null,
+    own.length ? [h("div", { class: "group-title" }, "Dei singoli consulenti"), ...own.map((o) => orderBlock(o, reload))] : null,
+    !s.orders.length ? h("div", { class: "empty" }, "Nessun contratto. Con «Nuovo contratto» scegli se è unico per la società o di un consulente.") : null,
+    s.totals.without_order ? h("p", { class: "hint" }, `${s.totals.without_order} consulenze non sono coperte da nessun contratto (data fuori dai periodi).`) : null),
+  { actions: h("button", { class: "btn btn-sm", type: "button", onclick: (e) => popMenu(e.currentTarget, [
+    ["Contratto unico per la società", "plus", () => openOrderEditor(null, { prefill: { company_id: s.company.id }, onSave: reload })],
+    ...s.consultants.map((c) => [`Contratto di ${c.name}`, "plus", () => openOrderEditor(null, { prefill: { company_id: s.company.id, consultant_id: c.id }, onSave: reload })]),
+  ]) }, icon("plus"), "Nuovo contratto") });
+
+  const people = card("Consulenti", h("div", { class: "card-body" },
+    s.consultants.length ? h("div", { class: "table-wrap" }, h("table", { class: "t" },
+      h("thead", {}, h("tr", {}, ["Consulente", "Ore anno", "Pianif.", "Prossima"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, s.consultants.map((c) => h("tr", { onclick: () => { location.hash = `#/consulenze/consulente/${c.id}`; } },
+        h("td", {}, h("b", {}, c.name), h("div", { class: "small muted" }, `${num(c.hours_per_day)} h/giornata`)),
+        h("td", { class: "num" }, num(c.totals.hours_done_year)), h("td", { class: "num" }, num(c.totals.hours_planned)),
+        h("td", { style: { whiteSpace: "nowrap" } }, c.totals.next_date ? fmtDate(c.totals.next_date) : "—"))))))
+      : h("p", { class: "hint" }, "Nessun consulente: sono i contatti con la casella «Consulente» e questa azienda.")));
+
+  const past = s.consultations.filter((x) => x.status === "chiusa" || x.date_start <= today);
+  const future = s.consultations.filter((x) => !past.includes(x)).reverse();
+  const row = (x) => h("tr", { onclick: () => openConsultation(x, reload) },
+    h("td", {}, fmtDate(x.date_start, { weekday: true, year: true })), h("td", {}, x.consultant_name || ""),
+    h("td", {}, x.customer_code || x.customer_name || ""), h("td", { class: "num" }, num(x.hours_effective)),
+    h("td", {}, x.order_title || h("span", { class: "muted" }, "—")),
+    h("td", {}, x.status === "chiusa" ? badge("chiusa", "ok") : x.status === "in_corso" ? badge("in corso", "info") : badge("pianificata")));
+  const table = (list) => h("div", { class: "table-wrap" }, h("table", { class: "t cons-hours" },
+    h("thead", {}, h("tr", {}, ["Data", "Consulente", "Cliente", "Ore", "Contratto", "Stato"].map((t) => h("th", {}, t)))),
+    h("tbody", {}, list.map(row))));
+
+  clear(root,
+    pageHead(s.company.name, { eyebrow: "Società" },
+      h("a", { class: "btn", href: "#/consulenze" }, icon("left"), "Consulenze"),
+      h("button", { class: "btn btn-primary", type: "button", onclick: () => openConsultation(null, reload, s.consultants.length === 1 ? { consultant_id: s.consultants[0].id } : {}) }, icon("plus"), "Nuova consulenza")),
+    h("div", { class: "kpis" },
+      kpi("Ore fatte quest'anno", num(s.totals.hours_done_year), `${s.totals.days_done_year} giornate`),
+      kpi("Ore pianificate", num(s.totals.hours_planned)),
+      ...s.orders.filter((o) => o.usage.state === "attivo").map((o) => kpi(`Residuo · ${o.title}`,
+        o.budget_kind === "euro" ? euro(o.usage.amount_residual) : num(o.usage.hours_residual),
+        o.budget_kind === "euro" ? `≈ ${hours(o.usage.hours_residual)}` : "ore", (o.usage.hours_residual ?? 1) < 0 ? "warn" : ""))),
+    h("div", { class: "cols" },
+      h("div", { class: "col-main" }, contracts,
+        card("Consulenze", h("div", { class: "card-body stack" },
+          future.length ? [h("div", { class: "group-title" }, `Prossime · ${future.length}`), table(future)] : null,
+          past.length ? [h("div", { class: "group-title" }, `Fatte · ${past.length}`), table(past)] : null,
+          !s.consultations.length ? h("div", { class: "empty" }, "Nessuna consulenza.") : null))),
+      h("div", { class: "col-side" }, people)));
 }
 
 // ------------------------------------------------------------------ scheda del consulente
@@ -174,7 +271,8 @@ export async function renderConsultant(root, ctx, id, { openConsultation }) {
 
   const hpd = h("input", { type: "number", step: "0.5", min: "0.5", max: "24", value: c.hours_per_day ?? "", placeholder: "8", style: { width: "90px" }, "aria-label": "Ore per giornata" });
   const dati = card("Consulente", h("div", { class: "card-body stack" },
-    h("div", { class: "row small", style: { flexWrap: "wrap" } }, c.company ? h("span", {}, c.company) : null,
+    h("div", { class: "row small", style: { flexWrap: "wrap" } },
+      c.company ? (s.company_id ? h("a", { href: `#/consulenze/societa/${s.company_id}` }, c.company) : h("span", {}, c.company)) : null,
       c.email ? h("a", { href: `mailto:${c.email}` }, c.email) : null, c.phone ? h("span", {}, c.phone) : null),
     h("form", { class: "row", style: { alignItems: "flex-end" }, onsubmit: async (e) => {
       e.preventDefault();
@@ -185,19 +283,10 @@ export async function renderConsultant(root, ctx, id, { openConsultation }) {
     h("p", { class: "hint" }, "Le ore di ogni consulenza sono le giornate (lun-ven) × queste ore. Per una mezza giornata o una giornata non completa scrivi le ore nella consulenza.")));
 
   const orders = card("Ordini e contratti", h("div", { class: "card-body stack" },
-    s.orders.length ? s.orders.map((o) => h("div", { class: "order-row", onclick: () => openOrderEditor(o, { onSave: reload }) },
-      h("div", { class: "row" }, h("b", { style: { flex: 1 } }, o.title),
-        o.usage.state === "scaduto" ? badge("concluso") : o.usage.state === "futuro" ? badge("non ancora iniziato", "info") : badge("attivo", "ok"),
-        o.attachments_count ? badge(`${o.attachments_count} allegati`, "accent") : badge("contratto da allegare", "warn")),
-      h("div", { class: "row small muted", style: { flexWrap: "wrap" } },
-        h("span", {}, o.date_from || o.date_to ? `${o.date_from ? fmtDate(o.date_from, { year: true }) : "…"} – ${o.date_to ? fmtDate(o.date_to, { year: true }) : "…"}` : "senza periodo"),
-        o.budget_kind === "euro" ? h("span", {}, `${euro(o.amount_total)}${o.hourly_rate ? ` · ${euro(o.hourly_rate)}/h` : " · manca la tariffa oraria"}`)
-          : h("span", {}, `${hours(o.hours_total)}${o.hourly_rate ? ` · ${euro(o.hourly_rate)}/h` : ""}`),
-        customerChip(o), h("span", {}, `${o.usage.consultations} consulenze`)),
-      orderBar(o)))
+    s.orders.length ? s.orders.map((o) => orderBlock(o, reload, { me: c.id }))
       : h("div", { class: "empty" }, "Nessun ordine. Aggiungi l'ordine o il contratto con le ore o l'importo: vedrai quante ore restano."),
     s.totals.without_order ? h("p", { class: "hint" }, `${s.totals.without_order} consulenze non sono coperte da nessun ordine (data fuori dai periodi).`) : null),
-  { actions: h("button", { class: "btn btn-sm", type: "button", onclick: () => openOrderEditor(null, { prefill: { consultant_id: c.id }, onSave: reload }) }, icon("plus"), "Nuovo ordine") });
+  { actions: h("button", { class: "btn btn-sm", type: "button", onclick: () => openOrderEditor(null, { prefill: { consultant_id: c.id, company_id: s.company_id }, onSave: reload }) }, icon("plus"), "Nuovo ordine") });
 
   const tpls = card("Modelli", h("div", { class: "card-body" },
     s.templates.length ? h("ul", { class: "list compact-list" }, s.templates.map((t) => h("li", { class: "item" },

@@ -58,11 +58,16 @@ class Resource:
         return self.name
 
 
-# l'ordine del consulente che copre la data della consulenza (prima quello dello stesso cliente)
-ORDER_FOR = """(SELECT o.id FROM consultant_orders o WHERE o.consultant_id = cn.consultant_id
+# società (azienda) di un consulente: contacts.company è il nome, companies l'elenco
+COMPANY_OF = "(SELECT cm.id FROM companies cm JOIN contacts cc ON casefold(cm.name) = casefold(trim(cc.company)) WHERE cc.id = {col})"
+
+# l'ordine che copre la data della consulenza: prima quello del consulente, poi quello della sua società
+# (contratto unico su cui girano più consulenti); a parità, prima quello dello stesso cliente
+ORDER_FOR = f"""(SELECT o.id FROM consultant_orders o WHERE (o.consultant_id = cn.consultant_id
+            OR (o.consultant_id IS NULL AND o.company_id = {COMPANY_OF.format(col="cn.consultant_id")}))
         AND (o.date_from IS NULL OR o.date_from <= cn.date_start) AND (o.date_to IS NULL OR o.date_to >= cn.date_start)
         AND (o.customer_id IS NULL OR cn.customer_id IS NULL OR o.customer_id = cn.customer_id)
-        ORDER BY o.customer_id IS NULL, o.date_from DESC, o.id LIMIT 1)"""
+        ORDER BY o.consultant_id IS NULL, o.customer_id IS NULL, o.date_from DESC, o.id LIMIT 1)"""
 
 
 def _att(entity, alias):
@@ -486,7 +491,9 @@ add(Resource(
 add(Resource(
     "consultant_orders", "Ordine del consulente", "o",
     fields={
-        "consultant_id": ("fk", "Consulente", "contacts"), "customer_id": ("fk", "Cliente (facoltativo)", "customers"),
+        "company_id": ("fk", "Società", "companies"),
+        "consultant_id": ("fk", "Consulente (vuoto = tutti quelli della società)", "contacts"),
+        "customer_id": ("fk", "Cliente (facoltativo)", "customers"),
         "title": ("text", "Ordine / contratto", None),
         "date_from": ("date", "Dal", None), "date_to": ("date", "Al", None),
         "budget_kind": ("enum", "Budget", ("ore", "euro")),
@@ -495,14 +502,15 @@ add(Resource(
         "hourly_rate": ("float", "Tariffa oraria (€)", (0, 100000)),
         "notes": ("longtext", "Note", None),
     },
-    required=("consultant_id", "title"),
-    select=f"""SELECT o.*, co.name AS consultant_name, cu.name AS customer_name, cu.code AS customer_code,
+    required=("title",),
+    select=f"""SELECT o.*, co.name AS consultant_name, cm.name AS company_name, cu.name AS customer_name, cu.code AS customer_code,
         {_att('consultant_orders', 'o')}
         FROM consultant_orders o LEFT JOIN contacts co ON co.id = o.consultant_id
+        LEFT JOIN companies cm ON cm.id = o.company_id
         LEFT JOIN customers cu ON cu.id = o.customer_id""",
     order="o.date_from DESC, o.id DESC", search=("title", "notes"), customer_col="o.customer_id",
     date_col="o.date_from", date_end_col="COALESCE(o.date_to, '9999-12-31')",
-    form=[["title"], ["consultant_id", "customer_id"], ["date_from", "date_to"], ["budget_kind"],
+    form=[["title"], ["company_id", "consultant_id"], ["customer_id"], ["date_from", "date_to"], ["budget_kind"],
           ["hours_total", "amount_total", "hourly_rate"], ["notes"]],
     defaults={"budget_kind": "ore"},
 ))

@@ -13,7 +13,7 @@ from . import crud
 from .schema import R
 
 log = logging.getLogger("plancia.ricerca")
-INDEX_VERSION = "2"
+INDEX_VERSION = "3"  # 3: ordini ricreati con la società (migrazione 011)
 # numero fisso per tipo: rowid = numero * 1e9 + id (così si toglie una scheda dall'indice senza cercarla)
 KINDS = {
     "tasks": 1, "events": 2, "meetings": 3, "projects": 4, "customers": 5, "contacts": 6, "changes": 7,
@@ -22,7 +22,7 @@ KINDS = {
     "companies": 18, "consultant_orders": 19, "consultation_templates": 20,
 }
 STEP = 1_000_000_000
-EXTRA_KEYS = ("customer_code", "customer_name", "project_name", "consultant_name", "consultant_company", "company", "contact_name")
+EXTRA_KEYS = ("customer_code", "customer_name", "project_name", "consultant_name", "consultant_company", "company", "company_name", "contact_name")
 CLOSED = {"chiuso", "chiusa", "fatta", "annullata", "annullato", "ricevuto"}
 # marcatori delle parole trovate (l'interfaccia li trasforma in <mark>)
 MARK_ON, MARK_OFF = "\x02", "\x03"

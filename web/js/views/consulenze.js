@@ -1,7 +1,7 @@
 // Consulenze: giornate con i consulenti, per giornata o per consulente; rapportino, riepilogo, duplica.
 import { get, qs } from "../api.js";
 import { consultationText, openConsultationEditor, printConsultation } from "../editors.js";
-import { consultantsOverview, newConsultationMenu, renderConsultant, repeatText, templatesView } from "../consulenti.js";
+import { consultantsOverview, newConsultationMenu, renderCompany, renderConsultant, repeatText, templatesView } from "../consulenti.js";
 import { consultationRow } from "../rows.js";
 import {
   addDays, badge, clear, copyText, customerChip, customerFilter, fmtDate, h, icon, loadCustomers, mondayOf, pageHead, segmented, todayISO,
@@ -11,6 +11,9 @@ import {
 const state = { mode: "giornata", customer_id: "", view: viewMode("consulenze", "schede") };
 
 export async function render(root, ctx) {
+  if (ctx.id === "societa" && ctx.sub) {
+    return renderCompany(root, ctx, ctx.sub, { openConsultation: (c, onSave, prefill = {}) => openConsultationEditor(c, { onSave, prefill }) });
+  }
   if (ctx.id === "consulente" && ctx.sub) {
     return renderConsultant(root, ctx, ctx.sub, { openConsultation: (c, onSave, prefill = {}) => openConsultationEditor(c, { onSave, prefill }) });
   }
@@ -50,7 +53,7 @@ export async function render(root, ctx) {
     body = groups.length ? groups.map(([t, l]) => [h("div", { class: "group-title" }, `${t} · ${l.length}`), grid(l)])
       : h("div", { class: "card" }, h("div", { class: "empty" }, "Nessuna consulenza. I consulenti sono i contatti con la casella «Consulente»."));
   } else if (state.mode === "consulente") {
-    body = await consultantsOverview(items, reload);
+    body = await consultantsOverview();
   } else {
     body = templatesView(await get("/api/consultation_templates"), reload);
   }
@@ -61,7 +64,7 @@ export async function render(root, ctx) {
         openBlank: () => openConsultationEditor(null, { onSave: reload, prefill: { customer_id: state.customer_id || null } }), onSave: reload,
       }) }, icon("plus"), "Nuova consulenza")),
     h("div", { class: "filters" },
-      segmented([["giornata", "Per giornata"], ["consulente", "Consulenti e ordini"], ["modelli", "Modelli"]], state.mode, (v) => { state.mode = v; reload(); }, "Raggruppa"),
+      segmented([["giornata", "Per giornata"], ["consulente", "Società e consulenti"], ["modelli", "Modelli"]], state.mode, (v) => { state.mode = v; reload(); }, "Raggruppa"),
       customerFilter(customers, state.customer_id, (e) => { state.customer_id = e.target.value; reload(); }),
       h("span", { class: "spacer" }), viewToggle("consulenze", state.view, (v) => { state.view = v; reload(); })),
     body);

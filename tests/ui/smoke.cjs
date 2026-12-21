@@ -542,6 +542,28 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     assert(all.some((x) => x.date_start === `${y + 1}-02-02` && x.template_id), JSON.stringify(all.map((x) => x.date_start)));
   });
 
+  await check("Società: contratto unico con più consulenti", async () => {
+    const y = new Date().getFullYear();
+    const p1 = await api("POST", "/api/contacts", { name: "Piero Gialli", company: "Gamma Consulting", is_consultant: true, hours_per_day: 8 });
+    const p2 = await api("POST", "/api/contacts", { name: "Lucia Verdi", company: "Gamma Consulting", is_consultant: true, hours_per_day: 4 });
+    const gamma = (await api("GET", "/api/companies")).find((x) => x.name === "Gamma Consulting");
+    await api("POST", "/api/consultant_orders", { company_id: gamma.id, title: "Contratto Gamma", date_from: `${y - 1}-01-01`, date_to: `${y + 1}-12-31`, hours_total: 200 });
+    const d = new Date(); d.setDate(d.getDate() - 2); const prima = d.toISOString().slice(0, 10);
+    await api("POST", "/api/consultations", { consultant_id: p1.id, date_start: prima });
+    await api("POST", "/api/consultations", { consultant_id: p2.id, date_start: prima });
+    await page.goto(`${BASE}/#/consulenze`); await page.waitForSelector(".page-head");
+    await click('.page-head ~ .filters .segmented >> text=Società e consulenti');
+    await page.waitForSelector('a.consultant-tile:has-text("Gamma Consulting")', { timeout: 10000 });
+    await click('a.consultant-tile:has-text("Gamma Consulting")');
+    await page.waitForSelector('.order-row:has-text("Contratto Gamma")', { timeout: 10000 });
+    const txt = await page.textContent('.order-row:has-text("Contratto Gamma")');
+    assert(txt.includes("12 h") && txt.includes("Piero Gialli") && txt.includes("Lucia Verdi") && txt.includes("188 h"), txt);
+    assert((await page.textContent("main")).includes("Unici per la società"), "manca il gruppo dei contratti unici");
+    await page.goto(`${BASE}/#/consulenze/consulente/${p2.id}`);
+    await page.waitForSelector('.order-row:has-text("Contratto Gamma")', { timeout: 10000 });
+    assert((await page.textContent('.order-row:has-text("Contratto Gamma")')).includes("di cui sue: 4 h"), "manca la parte del consulente");
+  });
+
   await check("Outlook: appuntamenti nel Calendario e in Oggi, consulenza dal modello", async () => {
     await api("PUT", "/api/settings", { outlook_enabled: true });
     const marco = await api("POST", "/api/contacts", { name: "Marco Gialli", is_consultant: true });

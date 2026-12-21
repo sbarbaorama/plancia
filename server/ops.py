@@ -689,11 +689,17 @@ def template_from_consultation(conn, cid, name=None, ctx=LOCAL):
     return tpl
 
 
+def casefold(value) -> str:
+    return str(value or "").casefold()
+
+
 def _order_usage(order, consultations, today):
-    """Ore fatte (chiuse o già passate) e pianificate su un ordine, e quanto resta."""
+    """Ore fatte (chiuse o già passate) e pianificate su un ordine, e quanto resta; anche per consulente
+    (un contratto della società può avere più consulenti)."""
     mine = [c for c in consultations if c["order_effective_id"] == order["id"]]
-    done = sum(c["hours_effective"] or 0 for c in mine if c["status"] == "chiusa" or c["date_start"] <= today)
-    planned = sum(c["hours_effective"] or 0 for c in mine if not (c["status"] == "chiusa" or c["date_start"] <= today))
+    is_done = lambda c: c["status"] == "chiusa" or c["date_start"] <= today  # noqa: E731
+    done = sum(c["hours_effective"] or 0 for c in mine if is_done(c))
+    planned = sum(c["hours_effective"] or 0 for c in mine if not is_done(c))
     out = {"hours_done": round(done, 2), "hours_planned": round(planned, 2), "consultations": len(mine)}
     rate = order.get("hourly_rate") or 0
     if order["budget_kind"] == "euro":
@@ -715,38 +721,124 @@ def _order_usage(order, consultations, today):
         out["state"] = "futuro"
     else:
         out["state"] = "attivo"
+    people = {}
+    for c in mine:
+        p = people.setdefault(c["consultant_id"], {"id": c["consultant_id"], "name": c.get("consultant_name") or "?",
+                                                   "hours_done": 0.0, "hours_planned": 0.0, "consultations": 0})
+        p["hours_done" if is_done(c) else "hours_planned"] += c["hours_effective"] or 0
+        p["consultations"] += 1
+    out["by_consultant"] = sorted(({**p, "hours_done": round(p["hours_done"], 2), "hours_planned": round(p["hours_planned"], 2)}
+                                   for p in people.values()), key=lambda p: (-p["hours_done"], casefold(p["name"])))
     return out
 
 
-def consultant_summary(conn, contact_id, today=None, ctx=LOCAL):
-    """Scheda del consulente: dati, ore fisse, ordini con ore usate e residuo, consulenze con le ore."""
-    today = (today or date.today()).isoformat()
-    contact = get_item(conn, "contacts", as_int(contact_id, "Consulente"), ctx)
-    cons = list_items(conn, "consultations", {"consultant_id": contact["id"]}, ctx)
-    orders = list_items(conn, "consultant_orders", {"consultant_id": contact["id"]}, ctx)
-    for o in orders:
-        o["usage"] = _order_usage(o, cons, today)
+def company_of(conn, contact_id):
+    """Id della società (azienda) del consulente, o None."""
+    row = conn.execute("SELECT cm.id FROM companies cm JOIN contacts co ON casefold(cm.name) = casefold(trim(co.company)) "
+                       "WHERE co.id = ?", (contact_id,)).fetchone()
+    return row[0] if row else None
+
+
+def _consultant_totals(cons, today):
     year = today[:4]
     done = [c for c in cons if c["status"] == "chiusa" or c["date_start"] <= today]
+    upcoming = sorted((c for c in cons if c not in done), key=lambda c: c["date_start"])
+    return {
+        "hours_done": round(sum(c["hours_effective"] or 0 for c in done), 2),
+        "hours_done_year": round(sum(c["hours_effective"] or 0 for c in done if c["date_start"][:4] == year), 2),
+        "days_done_year": sum(c["days"] or 0 for c in done if c["date_start"][:4] == year),
+        "hours_planned": round(sum(c["hours_effective"] or 0 for c in upcoming), 2),
+        "without_order": sum(1 for c in cons if not c["order_effective_id"]),
+        "next_date": upcoming[0]["date_start"] if upcoming else None,
+    }
+
+
+def consultant_summary(conn, contact_id, today=None, ctx=LOCAL):
+    """Scheda del consulente: dati, ore fisse, ordini (suoi e della sua società) con ore usate e residuo, consulenze con le ore."""
+    today = (today or date.today()).isoformat()
+    contact = get_item(conn, "contacts", as_int(contact_id, "Consulente"), ctx)
+    all_cons = list_items(conn, "consultations", {}, ctx)
+    cons = [c for c in all_cons if c["consultant_id"] == contact["id"]]
+    company_id = company_of(conn, contact["id"])
+    orders = list_items(conn, "consultant_orders", {"consultant_id": contact["id"]}, ctx)
+    if company_id:
+        orders += [o for o in list_items(conn, "consultant_orders", {"company_id": company_id}, ctx) if not o["consultant_id"]]
+    for o in orders:
+        o["shared"] = not o["consultant_id"]
+        o["usage"] = _order_usage(o, all_cons, today)
+        me = next((p for p in o["usage"]["by_consultant"] if p["id"] == contact["id"]), None)
+        o["usage"]["mine_done"] = me["hours_done"] if me else 0
+    orders.sort(key=lambda o: (o["usage"]["state"] != "attivo", o["date_from"] or ""), reverse=False)
     return {
         "contact": contact,
+        "company_id": company_id,
         "hours_per_day": contact.get("hours_per_day") or 8,
         "orders": orders,
         "consultations": cons,
         "templates": list_items(conn, "consultation_templates", {"consultant_id": contact["id"]}, ctx),
-        "totals": {
-            "hours_done": round(sum(c["hours_effective"] or 0 for c in done), 2),
-            "hours_done_year": round(sum(c["hours_effective"] or 0 for c in done if c["date_start"][:4] == year), 2),
-            "days_done_year": sum(c["days"] or 0 for c in done if c["date_start"][:4] == year),
-            "hours_planned": round(sum(c["hours_effective"] or 0 for c in cons if c not in done), 2),
-            "without_order": sum(1 for c in cons if not c["order_effective_id"]),
-        },
+        "totals": _consultant_totals(cons, today),
     }
+
+
+def company_summary(conn, company_id, today=None, ctx=LOCAL):
+    """Pagina della società: i suoi consulenti, i contratti (unici per la società o di un consulente) e le consulenze."""
+    today = (today or date.today()).isoformat()
+    company = get_item(conn, "companies", as_int(company_id, "Società"), ctx)
+    all_cons = list_items(conn, "consultations", {}, ctx)
+    used = {c["consultant_id"] for c in all_cons}
+    people = [c for c in list_items(conn, "contacts", {}, ctx)
+              if casefold((c.get("company") or "").strip()) == casefold(company["name"]) and (c.get("is_consultant") or c["id"] in used)]
+    ids = {p["id"] for p in people}
+    orders = {o["id"]: o for o in list_items(conn, "consultant_orders", {"company_id": company["id"]}, ctx)}
+    for o in list_items(conn, "consultant_orders", {}, ctx):
+        if o["consultant_id"] in ids:
+            orders.setdefault(o["id"], o)
+    orders = list(orders.values())
+    for o in orders:
+        o["shared"] = not o["consultant_id"]
+        o["usage"] = _order_usage(o, all_cons, today)
+    orders.sort(key=lambda o: (o["usage"]["state"] != "attivo", not o["shared"], casefold(o["consultant_name"] or ""), o["date_from"] or ""))
+    cons = [c for c in all_cons if c["consultant_id"] in ids]
+    consultants = []
+    for p in sorted(people, key=lambda p: casefold(p["name"])):
+        mine = [c for c in cons if c["consultant_id"] == p["id"]]
+        consultants.append({"id": p["id"], "name": p["name"], "email": p.get("email"), "phone": p.get("phone"),
+                            "hours_per_day": p.get("hours_per_day") or 8, "totals": _consultant_totals(mine, today)})
+    return {
+        "company": company,
+        "consultants": consultants,
+        "orders": orders,
+        "consultations": cons,
+        "totals": _consultant_totals(cons, today),
+    }
+
+
+def consulting_companies(conn, today=None, ctx=LOCAL):
+    """Elenco per la pagina Consulenze: le società con consulenti (o contratti) e i consulenti senza società."""
+    today_s = (today or date.today()).isoformat()
+    all_cons = list_items(conn, "consultations", {}, ctx)
+    used = {c["consultant_id"] for c in all_cons}
+    consultants = [c for c in list_items(conn, "contacts", {}, ctx) if c.get("is_consultant") or c["id"] in used]
+    companies = {casefold(c["name"]): c for c in list_items(conn, "companies", {}, ctx)}
+    with_orders = {o["company_id"] for o in list_items(conn, "consultant_orders", {}, ctx) if o["company_id"]}
+    out, alone = [], []
+    seen = set()
+    for c in consultants:
+        cm = companies.get(casefold((c.get("company") or "").strip()))
+        if cm:
+            seen.add(cm["id"])
+        else:
+            alone.append(c["id"])
+    for cm in companies.values():
+        if cm["id"] in seen or cm["id"] in with_orders:
+            out.append(company_summary(conn, cm["id"], today, ctx))
+    out.sort(key=lambda s: casefold(s["company"]["name"]))
+    return {"companies": out, "without_company": [consultant_summary(conn, cid, today, ctx) for cid in alone], "today": today_s}
 
 
 def order_usage(conn, order_id, today=None, ctx=LOCAL):
     order = get_item(conn, "consultant_orders", as_int(order_id, "Ordine"), ctx)
-    cons = list_items(conn, "consultations", {"consultant_id": order["consultant_id"]}, ctx)
+    cons = list_items(conn, "consultations", {}, ctx)
     return _order_usage(order, cons, (today or date.today()).isoformat())
 
 

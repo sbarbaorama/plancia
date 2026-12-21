@@ -414,6 +414,16 @@ def r_cons_to_tpl(h, conn, q, ctx, cid):
     return ops.template_from_consultation(conn, _int(cid), h.body().get("name"), ctx), 201
 
 
+@route("GET", r"/api/consulting")
+def r_consulting(h, conn, q, ctx):
+    return ops.consulting_companies(conn, None, ctx)
+
+
+@route("GET", r"/api/consulting/companies/(\d+)")
+def r_consulting_company(h, conn, q, ctx, cid):
+    return ops.company_summary(conn, _int(cid), None, ctx)
+
+
 @route("GET", r"/api/consultants/(\d+)")
 def r_consultant(h, conn, q, ctx, cid):
     return ops.consultant_summary(conn, _int(cid), None, ctx)
