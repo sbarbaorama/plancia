@@ -41,12 +41,16 @@ SETTINGS_DEFAULTS = {
     "outlook_count": 0,
     "outlook_source": None,      # da dove legge il lettore (profilo, casella)
     "outlook_warning": None,     # avviso sulla fonte (offline, file PST, ...)
+    "outlook_calendars": [],     # calendari trovati dal lettore [{"id", "name", "path", "count", "default", "selected"}]
+    "outlook_folders": [],       # calendari scelti (id di Outlook); vuoto = quello predefinito
+    "outlook_skipped": None,     # appuntamenti che Outlook non ha lasciato leggere
 }
 SECRET_SETTINGS = ("backup_key", "backup_salt")
 THEMES = ("auto", "chiaro", "scuro", "salvia", "lavanda", "sabbia", "cobalto", "corallo", "smeraldo")
 PUBLIC_SETTINGS = ("backup_dir", "retention_days", "theme", "density", "work_hours", "day_start", "day_end",
-                   "notifications", "home_extras", "weather_place", "news_topics", "news_feeds", "outlook_enabled", "outlook_days_ahead")
-JSON_SETTINGS = ("weather_place", "news_topics", "news_feeds")
+                   "notifications", "home_extras", "weather_place", "news_topics", "news_feeds", "outlook_enabled", "outlook_days_ahead",
+                   "outlook_folders")
+JSON_SETTINGS = ("weather_place", "news_topics", "news_feeds", "outlook_calendars", "outlook_folders")
 
 
 def get_settings(conn):
@@ -221,6 +225,12 @@ def put_settings(conn, data, internal=False):
             value = 1 if value in (1, True, "1", "true") else 0
             if key == "outlook_enabled" and value and not get_settings(conn).get("outlook_since"):
                 clean["outlook_since"] = date.today().isoformat()
+        elif key == "outlook_folders":
+            if not isinstance(value, list) or len(value) > 60 or not all(isinstance(x, str) and 0 < len(x) <= 500 for x in value):
+                raise ValidationError("Calendari di Outlook non validi")
+            value = json.dumps(list(dict.fromkeys(value)))
+        elif key == "outlook_calendars":
+            value = json.dumps(value if isinstance(value, list) else [], ensure_ascii=False)
         elif key == "outlook_days_ahead":
             value = as_int(value, "Giorni")
             if value is None or not 7 <= value <= 365:

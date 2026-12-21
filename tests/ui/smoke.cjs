@@ -569,9 +569,29 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     await click('#panel button:has-text("Non farne una consulenza")'); await page.waitForTimeout(500);
     const evs = await api("GET", `/api/outlook/events?from=${oggi}&to=${oggi}`);
     assert(evs.find((e) => e.subject === "Call con il fornitore").ignored === 1, "non segnato come da ignorare");
+    await page.waitForSelector('#panel.open button:has-text("Togli da Plancia")');
+    await click('#panel.open button:has-text("Togli da Plancia")');
+    await click('dialog[open] button:has-text("Togli da Plancia")'); await page.waitForTimeout(500);
+    const left = await api("GET", `/api/outlook/events?from=${oggi}&to=${oggi}`);
+    assert(!left.some((e) => e.subject === "Call con il fornitore"), "appuntamento non tolto");
     await go("#/impostazioni");
     await page.waitForSelector('main :text("Calendario di Outlook")');
     assert((await page.textContent("main")).includes("2 appuntamenti"), "manca lo stato della lettura");
+    await page.waitForSelector('main :text("Tolti da Plancia (1)")');
+    await api("POST", "/api/outlook/import", { ok: true, from: oggi, to: oggi, items: [], calendars: [
+      { id: "A1", name: "Calendario", path: "\\\\me@x.it\\Calendario", count: 5, default: true },
+      { id: "B2", name: "Progetti", path: "\\\\me@x.it\\Calendario\\Progetti", count: 2 }] });
+    await page.reload(); await page.waitForSelector(".page-head");
+    await page.waitForSelector('main :text("Calendari da leggere")');
+    await click('main label:has-text("Progetti") input');
+    await click('main button:has-text("Usa questi calendari")'); await page.waitForTimeout(800);
+    assert(JSON.stringify((await api("GET", "/api/settings")).outlook_folders) === '["A1","B2"]', "calendari non salvati");
+    await api("POST", "/api/outlook/import", { ok: true, from: oggi, to: oggi, items: [
+      { id: "OL1", subject: "Call con il fornitore", start: `${oggi}T11:00`, end: `${oggi}T11:30` }] });
+    await page.reload(); await page.waitForSelector(".page-head");
+    await page.waitForSelector('main :text("Tolti da Plancia (1)")');
+    await click('main button:has-text("Rimetti")'); await page.waitForTimeout(500);
+    assert((await api("GET", `/api/outlook/events?from=${oggi}&to=${oggi}`)).some((e) => e.subject === "Call con il fornitore"), "non rimesso");
   });
 
   await check("nessun errore JavaScript", async () => { assert(!errors.length, errors.join(" | ")); });

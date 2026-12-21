@@ -1,8 +1,8 @@
 // Calendario di Outlook classico dentro Plancia: appuntamenti in sola lettura nel Calendario e in Oggi,
 // consulenze dagli appuntamenti (con le informazioni del modello), impostazioni.
-import { get, post, put } from "./api.js";
+import { del, get, post, put } from "./api.js";
 import { openConsultationEditor } from "./editors.js";
-import { badge, card, clear, closePanel, fmtDate, fmtDateTime, fmtTime, h, icon, openPanel, popMenu, showError, store, toast } from "./ui.js";
+import { badge, card, clear, closePanel, confirmDialog, fmtDate, fmtDateTime, fmtTime, h, icon, openPanel, popMenu, showError, store, toast } from "./ui.js";
 
 const when = (e) => (e.all_day
   ? (e.end && e.end.slice(0, 10) !== e.start.slice(0, 10) ? `${fmtDate(e.start, { weekday: true })} – ${fmtDate(e.end, { weekday: true })}` : `${fmtDate(e.start, { weekday: true })}, tutto il giorno`)
@@ -40,6 +40,18 @@ export async function openOutlookEvent(e, onChange = () => {}) {
       ["Consulenza vuota", "plus", blank],
     ]);
   };
+  const hide = async (series) => {
+    const ok = await confirmDialog(series ? "Togliere da Plancia tutta la serie?" : "Togliere questo appuntamento da Plancia?", {
+      confirm: "Togli da Plancia",
+      detail: "In Outlook resta com'è: sparisce solo da Plancia e non ricompare alle prossime letture. Puoi rimetterlo da Impostazioni → Calendario di Outlook.",
+    });
+    if (!ok) return;
+    try { await post(`/api/outlook/events/${e.id}/hide`, { series }); toast("Tolto da Plancia", "ok"); closePanel(); onChange(); } catch (err) { showError(err); }
+  };
+  const hideBtn = h("button", { class: "btn btn-ghost", type: "button", onclick: (ev) => {
+    if (!e.recurring) { hide(false); return; }
+    popMenu(ev.currentTarget, [["Solo questo giorno", "trash", () => hide(false)], ["Tutta la serie", "trash", () => hide(true)]]);
+  } }, icon("trash"), "Togli da Plancia");
   const body = h("div", { class: "stack outlook-event" },
     h("div", { class: "row", style: { flexWrap: "wrap" } }, badge("Outlook", "info"), e.cancelled ? badge("annullato", "danger") : null,
       e.recurring ? badge("↻ ricorrente") : null, e.template_name ? badge(`modello: ${e.template_name}`, "accent") : null),
@@ -49,6 +61,7 @@ export async function openOutlookEvent(e, onChange = () => {}) {
     e.organizer ? h("div", { class: "small muted" }, `Organizzatore: ${e.organizer}`) : null,
     e.attendees ? h("div", { class: "small muted" }, `Partecipanti: ${e.attendees}`) : null,
     e.categories ? h("div", { class: "small muted" }, `Categorie: ${e.categories}`) : null,
+    e.calendar ? h("div", { class: "small muted" }, `Calendario: ${e.calendar}`) : null,
     e.body ? h("pre", { class: "small outlook-body" }, e.body) : null,
     h("div", { class: "row", style: { flexWrap: "wrap" } },
       e.consultation_id
@@ -56,8 +69,9 @@ export async function openOutlookEvent(e, onChange = () => {}) {
         : h("button", { class: "btn btn-primary", type: "button", onclick: (ev) => makeConsultation(ev.currentTarget) }, icon("consulenze"), "Crea consulenza…"),
       !e.consultation_id ? h("button", { class: "btn btn-ghost", type: "button", onclick: async () => {
         try { await post(`/api/outlook/events/${e.id}/ignore`, { ignored: !e.ignored }); toast(e.ignored ? "Di nuovo considerato per le consulenze" : "Non diventerà una consulenza", "ok"); onChange(); reopen(); } catch (err) { showError(err); }
-      } }, e.ignored ? "Considera per le consulenze" : "Non farne una consulenza") : null),
-    h("p", { class: "hint" }, "Copia in sola lettura dal calendario di Outlook: per modificarlo usa Outlook. Si aggiorna ogni 15 minuti con Outlook aperto."));
+      } }, e.ignored ? "Considera per le consulenze" : "Non farne una consulenza") : null,
+      hideBtn),
+    h("p", { class: "hint" }, "Copia in sola lettura dal calendario di Outlook: per modificarlo usa Outlook. Si aggiorna ogni 15 minuti."));
   openPanel("Appuntamento di Outlook", body);
 }
 
@@ -78,6 +92,7 @@ export function outlookCard(s, reload) {
     st.outlook_last_sync ? h("div", {}, `Ultima lettura: ${fmtDateTime(st.outlook_last_sync.slice(0, 16))} · ${st.outlook_count} appuntamenti`) : h("div", { class: "muted" }, "Mai letto finora."),
     st.outlook_source ? h("div", { class: "muted" }, st.outlook_source) : null,
     st.outlook_warning ? h("div", { style: { color: "var(--warn-ink)" } }, st.outlook_warning) : null,
+    st.outlook_skipped ? h("div", { style: { color: "var(--warn-ink)" } }, st.outlook_skipped) : null,
     st.outlook_reader ? h("div", { class: "muted" }, st.outlook_reader.alive ? "Lettore del calendario: attivo" : "Lettore del calendario: non attivo (parte con «Aggiorna adesso» o al prossimo accesso a Windows)") : null,
     st.outlook_last_error ? h("div", { style: { color: "var(--warn-ink)" } }, st.outlook_last_error) : null);
   draw(s);
@@ -116,8 +131,48 @@ export function outlookCard(s, reload) {
         h("span", { class: "spacer" }),
         h("button", { class: "btn btn-sm", type: "button", onclick: (e) => syncNow(e.currentTarget) }, icon("refresh"), "Aggiorna adesso")),
       status,
+      calendarsBox(s, save, syncNow),
+      hiddenBox(),
       h("p", { class: "hint" }, "Il calendario lo legge un piccolo «lettore» che parte con Windows (avvio automatico) e tiene aperto Outlook classico in background, "
         + "anche se usi il nuovo Outlook: legge ogni 15 minuti, oppure subito con «Aggiorna adesso». Disattivando la funzione il lettore si ferma. "
         + "Le consulenze nascono solo dagli appuntamenti da oggi in avanti, dal giorno in cui hai attivato questa funzione."),
     ] : null));
+}
+
+/** Quali calendari di Outlook leggere (quelli trovati dal lettore). */
+function calendarsBox(s, save, syncNow) {
+  const cals = s.outlook_calendars || [];
+  if (cals.length < 2) return null;
+  const chosen = new Set((s.outlook_folders || []).length ? s.outlook_folders : cals.filter((c) => c.default).map((c) => c.id));
+  const btn = h("button", { class: "btn btn-sm", type: "button", onclick: async () => {
+    const ids = [...chosen];
+    if (!ids.length) { toast("Scegli almeno un calendario", "warn"); return; }
+    await save({ outlook_folders: ids });
+    syncNow(btn);
+  } }, "Usa questi calendari");
+  return h("div", { class: "stack", style: { gap: "4px" } },
+    h("div", { class: "small", style: { fontWeight: 600 } }, "Calendari da leggere"),
+    ...cals.map((c) => h("label", { class: "check small" },
+      h("input", { type: "checkbox", checked: chosen.has(c.id), onchange: (e) => { if (e.target.checked) chosen.add(c.id); else chosen.delete(c.id); } }),
+      `${c.name}${c.default ? " (predefinito)" : ""}`,
+      h("span", { class: "muted" }, ` · ${(c.path || "").replace(/^\\\\/, "")}${c.count != null ? ` · ${c.count} elementi` : ""}`))),
+    h("div", {}, btn));
+}
+
+/** Appuntamenti tolti da Plancia, da rimettere. */
+function hiddenBox() {
+  const box = h("div", { class: "stack", style: { gap: "4px" } });
+  const load = async () => {
+    const list = await get("/api/outlook/hidden").catch(() => []);
+    clear(box, list.length ? [
+      h("div", { class: "small", style: { fontWeight: 600 } }, `Tolti da Plancia (${list.length})`),
+      ...list.slice(0, 30).map((x) => h("div", { class: "row small", style: { gap: "8px" } },
+        h("span", {}, x.subject || "(senza oggetto)"),
+        h("span", { class: "muted" }, x.key ? fmtDate(x.key.split("|").pop()) : "tutta la serie"),
+        h("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: async () => { await del(`/api/outlook/hidden/${x.id}`).catch(showError); load(); } }, "Rimetti"))),
+      list.length > 1 ? h("div", {}, h("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: async () => { await del("/api/outlook/hidden").catch(showError); load(); } }, "Rimetti tutti")) : null,
+    ] : null);
+  };
+  load();
+  return box;
 }

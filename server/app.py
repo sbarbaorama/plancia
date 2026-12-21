@@ -183,7 +183,7 @@ def r_home_reset(h, conn, q, ctx):
 def r_settings_put(h, conn, q, ctx):
     body = h.body()
     ops.put_settings(conn, body)
-    if os.name == "nt" and isinstance(body, dict) and ("outlook_enabled" in body or "outlook_days_ahead" in body):
+    if os.name == "nt" and isinstance(body, dict) and any(k in body for k in ("outlook_enabled", "outlook_days_ahead", "outlook_folders")):
         # calendario di Outlook: il lettore parte con il desktop (avvio automatico) e si ferma quando lo si disattiva
         s = ops.get_settings(conn)
         if str(s.get("outlook_enabled")) in ("1", "True"):
@@ -357,8 +357,9 @@ def r_outlook_sync(h, conn, q, ctx):
 
 @route("POST", r"/api/outlook/import")
 def r_outlook_import(h, conn, q, ctx):
-    stats = outlook.import_payload(conn, h.body(), None, ctx)
-    ops.put_settings(conn, {"outlook_last_sync": crud.now_iso(), "outlook_last_error": None, "outlook_count": stats["events"]}, internal=True)
+    payload = h.body()
+    stats = outlook.import_payload(conn, payload, None, ctx)
+    outlook._save_ok(conn, payload, stats)
     return {"ok": True, **stats}
 
 
@@ -370,6 +371,26 @@ def r_outlook_cons(h, conn, q, ctx, eid):
 @route("POST", r"/api/outlook/events/(\d+)/link")
 def r_outlook_link(h, conn, q, ctx, eid):
     return outlook.link_consultation(conn, eid, h.body().get("consultation_id"))
+
+
+@route("POST", r"/api/outlook/events/(\d+)/hide")
+def r_outlook_hide(h, conn, q, ctx, eid):
+    return outlook.hide_event(conn, eid, bool(h.body().get("series")))
+
+
+@route("GET", r"/api/outlook/hidden")
+def r_outlook_hidden(h, conn, q, ctx):
+    return outlook.hidden_list(conn)
+
+
+@route("DELETE", r"/api/outlook/hidden")
+def r_outlook_unhide_all(h, conn, q, ctx):
+    return outlook.unhide(conn)
+
+
+@route("DELETE", r"/api/outlook/hidden/(\d+)")
+def r_outlook_unhide(h, conn, q, ctx, hid):
+    return outlook.unhide(conn, hid)
 
 
 @route("POST", r"/api/outlook/events/(\d+)/ignore")
