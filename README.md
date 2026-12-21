@@ -2,12 +2,11 @@
 
 Il cruscotto del lavoro quotidiano su più clienti: pianificazione della giornata, task, calendario, verbali, consulenze, modifiche al monitoraggio, scadenze, attese, ore lavorate e una pagina per ogni cliente.
 
-È la nuova versione di Activity Desk, riscritta da zero. I dati della vecchia app si importano con un clic e la vecchia app resta intatta.
+È nata come nuova versione di Activity Desk, riscritta da zero; Activity Desk resta un programma separato.
 
 - I dati stanno **su questo PC**, in un database SQLite (`data/plancia.db`), con backup automatico ogni giorno.
 - Un piccolo server Python risponde solo a questo computer (`127.0.0.1:8770`). Solo libreria standard: non serve installare altro.
 - L'interfaccia si installa come app (PWA) da Chrome o Edge.
-- Facoltativa: la **modalità team**, per lavorare con i colleghi su un server condiviso (vedi [docs/TEAM.md](docs/TEAM.md)).
 
 ## Installazione (Windows)
 
@@ -21,9 +20,8 @@ Requisiti: Windows 10/11, [Python 3.11 o successivo](https://www.python.org/down
 
    Lo script controlla Python, crea la cartella `data`, aggiunge Plancia all'avvio automatico di Windows, avvia il server e apre il browser.
 2. In Chrome o Edge clicca **Installa** nella barra degli indirizzi: Plancia compare nel menu Start.
-3. **Impostazioni → Importa da Activity Desk**: il percorso del vecchio database è già proposto (`..\activity_desk\data\activity_desk.db`). Un clic e tutti i dati passano in Plancia.
 
-Activity Desk e Plancia usano porte diverse (8765 e 8770): possono convivere finché non sei sicuro del passaggio. Poi togli la vecchia app dall'avvio automatico con `install.ps1 -Uninstall` nella sua cartella.
+Se hai ancora Activity Desk, toglila dall'avvio automatico con `install.ps1 -Uninstall` nella sua cartella.
 
 ## Le sezioni
 
@@ -31,14 +29,13 @@ Activity Desk e Plancia usano porte diverse (8765 e 8770): possono convivere fin
 |---|---|---|
 | Pianifica | **Oggi** | Numeri della giornata (in ritardo, piano, solleciti, scadenze, ore), piano di oggi, agenda, attese da sollecitare, scadenze e modifiche in arrivo. **Meteo** della tua città (ora, oggi, prossime ore, domani) e **notizie** sui tuoi interessi o da feed RSS: un clic apre la notizia nel browser. Si configurano in *Impostazioni → Meteo e notizie* (servono internet; Open-Meteo e Google News, gratuiti e senza registrazione). **La pagina è componibile**: con *Personalizza* (o in *Impostazioni → Pagina Oggi*) scegli i pannelli (anche post-it fissati, procedure in evidenza, consulenze della settimana, meteo grande), li trascini, scegli larghezza (stretta, larga, intera) e altezza; il meteo compatto (icona e temperatura) sta accanto a «Pianifica la giornata». La disposizione è di ogni utente |
 | | **Pianifica** | Tre colonne: *da pianificare* (in ritardo, entro 7 giorni, in corso, senza data, Inbox) → *il piano* del giorno (trascina, ordina, stima) → *la giornata* a blocchi orari con riunioni, consulenze e modifiche. La barra di capacità confronta le stime con le ore libere. **Chiudi la giornata** sposta al giorno dopo ciò che resta e prepara il riepilogo da copiare |
-| | **Calendario** | Mese o settimana: appuntamenti, task in scadenza, consulenze, modifiche, scadenze. Gli appuntamenti possono **ripetersi** (ogni N giorni, settimane, mesi o anni, fino a una data; ↻ in calendario): modificando o eliminando scegli *solo questo* o *questo e i successivi*. Con la **serie di riunioni** il verbale aperto dall'appuntamento nasce già nella serie |
-| | **Timeline** | I task su un calendario orizzontale, per progetto o per cliente |
+| | **Calendario** | Mese, settimana o **Timeline** (i task su un calendario orizzontale, per progetto o per cliente): appuntamenti, task in scadenza, consulenze, modifiche, scadenze. Gli appuntamenti possono **ripetersi** (ogni N giorni, settimane, mesi o anni, fino a una data; ↻ in calendario): modificando o eliminando scegli *solo questo* o *questo e i successivi*. Con la **serie di riunioni** il verbale aperto dall'appuntamento nasce già nella serie |
 | Lavoro | **Task** | Lista per scadenza o **Kanban** per stato (trascina tra le colonne). Ogni task ha cliente (anche senza progetto), progetto, priorità, inizio, scadenza, stima, sotto-task con esito, **ricorrenza** (chiudendolo si crea il successivo), allegati e storico delle modifiche |
 | | **Progetti** | Avanzamento, task, verbali, appuntamenti e documenti |
 | | **Riunioni** | Verbali da modello. Le **azioni diventano task**. Le riunioni con la stessa **serie** (es. "SAL CVM") mostrano le azioni ancora aperte delle precedenti. Con **Raggruppa in una serie…** metti in una serie anche verbali già scritti; **Prossima della serie** apre il verbale sul prossimo appuntamento della serie. I verbali si **chiudono** (uno alla volta o tutta la serie) e spariscono dall'elenco, che mostra di base solo quelli *Attivi*; con il filtro *Chiuse* o *Tutte* li ritrovi e li riapri. Stampa / PDF, Ctrl+S |
 | | **Consulenze** | Giornate con i consulenti: attività con esito (si riordinano trascinando la maniglia ⠿ o con Alt+↑/↓), rapportino con le firme, riepilogo per la mail. **Prossima consulenza**: ogni 7 giorni, una volta al mese o in una data precisa; con *Chiudi giornata* nasce la successiva e le attività non chiuse vengono copiate nella prossima consulenza del consulente. **Passare attività a un altro consulente**: l'icona con le due persone su un'attività la sposta (con il suo esito) nella consulenza di un altro consulente, già pianificata o nuova; «Passa le attività non chiuse a un altro consulente…» le sposta tutte insieme, anche con i task collegati aperti; alla chiusura, «Le attività non chiuse vanno a» le manda alla prossima consulenza del consulente scelto (se non ne ha, viene creata). **Task collegati**: dall'elenco dei task (icona della valigetta sulla riga) o dal modulo del task colleghi un task esistente a una consulenza; compare nella consulenza e nel rapportino, e se resta aperto passa alla consulenza successiva |
 | | **Procedure** | Piccola documentazione da cercare e copiare: come si fa una cosa, come funziona uno script, i comandi da ricordare. Categorie, etichette, cliente; testo formattato con titoli, elenchi, grassetto, comandi e blocchi di codice con il pulsante *Copia* (le procedure scritte prima con i simboli `#`, ``` si leggono ancora formattate). *Copia tutto* copia il testo pulito. Si trovano anche con Ctrl K |
-| | **Note** | Post-it colorati con il campo **Comando** da copiare al volo (filtro "Solo comandi") |
+| | **Note** | Post-it colorati per gli appunti veloci (i comandi da copiare stanno nelle **Procedure**, categoria «Comandi») |
 | | **Inbox** | Note veloci (casella in alto) da smistare con un clic in task, modifica, attesa, post-it o appuntamento |
 | Operazioni | **Modifiche** | Registro con piano di rollback ed esito (anche *rollback*), **calendario delle modifiche** e **periodi di blocco** (avviso se pianifichi una modifica dentro un blocco) |
 | | **Scadenze** | Certificati, licenze, contratti con preavviso; "Fatta" crea subito la successiva se ricorrente |
@@ -98,20 +95,19 @@ Il log del server è in `data/server.log`. I dati e i backup non vengono mai can
 
 ## Sicurezza
 
-In modalità personale il server risponde solo a `127.0.0.1`. Ogni modifica deve arrivare dall'app stessa: sono rifiutate le richieste di altri siti (controllo di `Host` e `Origin`, intestazione `X-Plancia` obbligatoria, solo JSON), le pagine hanno una Content-Security-Policy restrittiva e gli allegati scaricati non possono eseguire script. In modalità team si aggiungono login con password (PBKDF2), sessioni con cookie `HttpOnly`/`SameSite=Strict`, blocco temporaneo dopo tentativi errati e HTTPS.
+Il server risponde solo a `127.0.0.1` (questo PC) e non chiede login: Plancia ha un solo utente. Ogni modifica deve arrivare dall'app stessa: sono rifiutate le richieste di altri siti (controllo di `Host` e `Origin`, intestazione `X-Plancia` obbligatoria, solo JSON), le pagine hanno una Content-Security-Policy restrittiva e gli allegati scaricati non possono eseguire script.
 
 ## Sviluppo
 
 ```powershell
 python -m server.app --port 8770                 # avvio in primo piano
-python -m server.app --team --port 8770          # prova della modalità team sul tuo PC
 python -m unittest discover -s tests -v          # test
 ```
 
 Struttura:
 
 - `server/schema.py` – **una scheda per ogni sezione** (campi, query, ordinamento, ricerca, cliente, visibilità, layout del modulo). Aggiungere una sezione = aggiungere una scheda.
-- `server/crud.py` – lettura/scrittura generica, validazione, storico; `server/ops.py` – pianificazione, ore, ricorrenze, verbali, consulenze, cockpit, riepiloghi; `server/auth.py` – utenti e sessioni; `server/legacy.py` – import da Activity Desk; `server/app.py` – HTTP e rotte.
+- `server/crud.py` – lettura/scrittura generica, validazione, storico; `server/ops.py` – pianificazione, ore, ricorrenze, verbali, consulenze, cockpit, riepiloghi; `server/auth.py` – l'utente unico; `server/app.py` – HTTP e rotte.
 - `web/` – interfaccia senza framework: `js/form.js` costruisce i moduli dalla descrizione delle sezioni, `js/views/` una vista per sezione, `css/app.css` lo stile (font Figtree e IBM Plex Mono, inclusi).
 - `server/migrations/` – lo schema del database, aggiornato da solo all'avvio.
 "# plancia"

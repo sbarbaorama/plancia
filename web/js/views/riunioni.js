@@ -8,7 +8,7 @@ import { imagesOf, pasteImages } from "../paste.js";
 import { renderRich } from "../richtext.js";
 import { meetingRow, setMeetingStatus, taskRow } from "../rows.js";
 import {
-  badge, clear, confirmDialog, customerFilter, fmtDate, fmtDateTime, h, icon, isTeam, label, loadCustomers, loadProjects, loadUsers,
+  badge, clear, confirmDialog, customerFilter, fmtDate, fmtDateTime, h, icon, label, loadCustomers, loadProjects,
   closePanel, listOrCards, nowLocal, onSubmitOnce, openPanel, pageHead, printDoc, resolveCombos, segmented, select, showError, store, toast, viewMode, viewToggle,
 } from "../ui.js";
 
@@ -87,7 +87,7 @@ async function groupIntoSeries(series, onDone) {
 
 async function renderDoc(root, ctx) {
   const isNew = ctx.id === "new";
-  const [customers, projects, users, series] = await Promise.all([loadCustomers(), loadProjects(), isTeam() ? loadUsers() : [], get("/api/meetings/series")]);
+  const [customers, projects, series] = await Promise.all([loadCustomers(), loadProjects(), get("/api/meetings/series")]);
   let m = isNew ? { title: "", date: nowLocal(), visibility: "team" } : await get(`/api/meetings/${ctx.id}`);
   if (isNew && ctx.query.event_id) {
     const ev = await get(`/api/events/${ctx.query.event_id}`).catch(() => null);
@@ -111,7 +111,6 @@ async function renderDoc(root, ctx) {
     h("div", { class: "doc-pair" }, field("attendees", F.attendees, m.attendees, fk), field("agenda", F.agenda, m.agenda, fk)),
     h("div", { class: "doc-big" }, field("discussion", F.discussion, m.discussion, fk)),
     h("div", { class: "doc-pair" }, field("decisions", F.decisions, m.decisions, fk), field("next_meeting", F.next_meeting, m.next_meeting, fk)));
-  if (isTeam()) form.append(field("visibility", F.visibility, m.visibility, fk));
   const pasted = pasteImages(form, "meetings", isNew ? null : m.id);
   applyFont(form, "verbali");
 
@@ -121,7 +120,6 @@ async function renderDoc(root, ctx) {
     const item = h("div", { class: "action-item", dataset: { id: a.id || "" } },
       h("input", { type: "text", value: a.title || "", placeholder: "Cosa fare…", "aria-label": "Azione" }),
       h("div", { class: "action-meta" },
-        isTeam() ? select("assignee_id", [["", "Chi —"], ...users.map((u) => [u.id, u.name])], a.assignee_id, { "aria-label": "Chi" }) : null,
         h("input", { type: "date", value: a.due_date || "", "aria-label": "Entro" }),
         select("status", ["da_fare", "in_corso", "chiuso"].map((x) => [x, label(x)]), a.status || "da_fare", { "aria-label": "Stato" }),
         h("button", { class: "icon-btn", type: "button", "aria-label": "Togli azione", onclick: () => { item.remove(); dirty = true; } }, icon("x"))));
@@ -133,7 +131,7 @@ async function renderDoc(root, ctx) {
     const title = tr.querySelector("input[type=text]");
     const get2 = (n) => tr.querySelector(`[name=${n}]`)?.value || null;
     return { id: tr.dataset.id ? Number(tr.dataset.id) : undefined, title: title.value.trim(), due_date: tr.querySelector("input[type=date]").value || null,
-      status: get2("status"), assignee_id: get2("assignee_id") ? Number(get2("assignee_id")) : null };
+      status: get2("status") };
   }).filter((a) => a.title);
 
   let dirty = false;

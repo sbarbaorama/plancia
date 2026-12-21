@@ -446,6 +446,21 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     assert((await toasts()).some((t) => t.includes("attività non chiuse a Luca Verdi")), "manca l'avviso");
   });
 
+  await check("Timeline come vista del Calendario; niente team e niente Activity Desk", async () => {
+    await go("#/calendario");
+    await click(".page-head .segmented >> text=Timeline");
+    assert(await page.$(".tl"), "la vista Timeline non si apre dal Calendario");
+    await click(".page-head .segmented >> text=Mese");
+    assert(!(await page.$(".tl")), "non si torna alla vista Mese");
+    await page.goto(`${BASE}/#/timeline`); await page.waitForSelector(".tl", { timeout: 10000 });
+    assert(!(await page.$('nav a[data-section="timeline"]')), "la Timeline è ancora nel menu");
+    await go("#/impostazioni");
+    const txt = await page.textContent("main");
+    assert(!/Activity Desk|Team|colleghi/.test(txt), "in Impostazioni restano team o Activity Desk");
+    const sess = await api("GET", "/api/session");
+    assert(sess.mode === "personale" && !("needs_setup" in sess), JSON.stringify(sess));
+  });
+
   await check("nessun errore JavaScript", async () => { assert(!errors.length, errors.join(" | ")); });
   await browser.close();
   console.log(JSON.stringify(results));

@@ -11,7 +11,15 @@ import {
 const state = { mode: localStorage.getItem("plancia-cal-mode") || "mese", customer_id: "" };
 const DOW = ["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"];
 
+const modes = (root, ctx) => segmented([["mese", "Mese"], ["settimana", "Settimana"], ["timeline", "Timeline"]], state.mode,
+  (v) => { state.mode = v; localStorage.setItem("plancia-cal-mode", v); history.replaceState(null, "", "#/calendario"); render(root, { ...ctx, query: {} }); }, "Vista");
+
 export async function render(root, ctx) {
+  if (ctx.query.vista === "timeline") state.mode = "timeline";
+  if (state.mode === "timeline") {
+    const tl = await import("./timeline.js");
+    return tl.render(root, ctx, { modeSwitch: modes(root, ctx) });
+  }
   const anchor = ctx.query.d || todayISO();
   const customers = await loadCustomers();
   let from, to;
@@ -119,7 +127,7 @@ export async function render(root, ctx) {
       h("button", { class: "icon-btn", type: "button", "aria-label": "Precedente", onclick: () => nav(-1) }, icon("left")),
       h("button", { class: "btn btn-sm", type: "button", onclick: () => { location.hash = "#/calendario"; } }, "Oggi"),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Successivo", onclick: () => nav(1) }, icon("right")),
-      segmented([["mese", "Mese"], ["settimana", "Settimana"]], state.mode, (v) => { state.mode = v; localStorage.setItem("plancia-cal-mode", v); render(root, ctx); }, "Vista"),
+      modes(root, ctx),
       customerFilter(customers, state.customer_id, (e) => { state.customer_id = e.target.value; render(root, ctx); }),
       h("button", { class: "btn btn-primary", type: "button", onclick: () => openEventEditor(null, { onSave: reload }) }, icon("plus"), "Appuntamento")),
     h("div", { class: "legend", style: { marginBottom: "10px" } },

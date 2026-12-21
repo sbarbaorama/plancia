@@ -4,11 +4,11 @@ import { emit, newMenu, openTaskEditor, stopTimer } from "./editors.js";
 import { openImportPanel, initDropImport } from "./importa.js";
 import { openPalette } from "./palette.js";
 import {
-  clear, closePanel, debounce, fmtMin, h, icon, initials, isAdmin, isTeam, loadSchema, me, panelOpen, showError, store, toast,
+  clear, closePanel, debounce, fmtMin, h, icon, loadSchema, panelOpen, showError, store, toast,
 } from "./ui.js";
 
 export const NAV = [
-  { title: "Pianifica", items: [["oggi", "Oggi"], ["pianifica", "Pianifica"], ["calendario", "Calendario"], ["timeline", "Timeline"]] },
+  { title: "Pianifica", items: [["oggi", "Oggi"], ["pianifica", "Pianifica"], ["calendario", "Calendario"]] },
   { title: "Lavoro", items: [["task", "Task"], ["progetti", "Progetti"], ["riunioni", "Riunioni"], ["consulenze", "Consulenze"], ["note", "Note"], ["procedure", "Procedure"], ["inbox", "Inbox"]] },
   { title: "Operazioni", items: [["modifiche", "Modifiche"], ["scadenze", "Scadenze"], ["attese", "In attesa di"], ["checklist", "Checklist"]] },
   { title: "Clienti", items: [["clienti", "Clienti"], ["contatti", "Contatti"]] },
@@ -29,15 +29,11 @@ function shell() {
         icon(key), h("span", { class: "label" }, text), h("span", { class: "count", id: `count-${key}` })));
     }
   }
-  const user = me();
   const side = h("aside", { class: "side" },
     h("a", { class: "brand", href: "#/oggi" }, h("span", { class: "brand-mark", html: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 19V5h6a5 5 0 0 1 0 10H9"/></svg>' }), h("span", {}, "Plancia")),
     navList,
     h("div", { class: "side-foot" },
       h("nav", { class: "nav" }, h("a", { href: "#/impostazioni", dataset: { section: "impostazioni" }, title: "Impostazioni" }, icon("impostazioni"), h("span", { class: "label" }, "Impostazioni"))),
-      isTeam() ? h("div", { class: "user" }, h("span", { class: "avatar", style: { background: user.color } }, initials(user.name)),
-        h("span", { class: "txt" }, user.name), h("span", { class: "spacer" }),
-        h("button", { class: "icon-btn", type: "button", title: "Esci", "aria-label": "Esci", style: { color: "var(--side-muted)" }, onclick: logout }, icon("logout"))) : null,
       h("button", { class: "side-collapse", type: "button", onclick: toggleRail }, h("span", { class: "row", style: { gap: "8px" } }, icon("collapse"), h("span", { class: "txt" }, "Riduci menu")))));
   const timer = h("div", { id: "timer-slot" });
   const note = h("form", { class: "quick-note", onsubmit: quickNote }, h("input", { id: "quick-note", type: "text", placeholder: "Nota veloce nell'Inbox… (Invio)", "aria-label": "Nota veloce", maxlength: 5000, autocomplete: "off" }));
@@ -87,8 +83,9 @@ let token = 0;
 
 export function parseHash() {
   const raw = location.hash.replace(/^#\/?/, "") || "oggi";
-  const [path, query = ""] = raw.split("?");
-  const [section, ...rest] = path.split("/").filter(Boolean);
+  let [path, query = ""] = raw.split("?");
+  let [section, ...rest] = path.split("/").filter(Boolean);
+  if (section === "timeline") { section = "calendario"; query = `vista=timeline${query ? `&${query}` : ""}`; }
   return { section: SECTIONS[section] ? section : "oggi", id: rest[0] || null, sub: rest[1] || null, query: Object.fromEntries(new URLSearchParams(query)) };
 }
 
@@ -222,36 +219,6 @@ export function applyTheme(settings, persist = true) {
   if (persist) try { localStorage.setItem("plancia-theme", t); localStorage.setItem("plancia-density", root.dataset.density); } catch { /* */ }
 }
 
-async function logout() {
-  await post("/api/auth/logout").catch(() => {});
-  location.reload();
-}
-
-function loginScreen(session) {
-  const setup = session.needs_setup;
-  const err = h("div", { class: "banner danger", hidden: true });
-  const fields = setup
-    ? [["name", "Il tuo nome", "text"], ["username", "Nome utente", "text"], ["password", "Password (almeno 10 caratteri)", "password"]]
-    : [["username", "Nome utente", "text"], ["password", "Password", "password"]];
-  const form = h("form", { class: "form" }, fields.map(([n, l, t]) => h("label", { class: "field" }, l,
-    h("input", { name: n, type: t, required: true, autocomplete: n === "password" ? (setup ? "new-password" : "current-password") : "username" }))),
-    h("button", { class: "btn btn-primary", type: "submit" }, setup ? "Crea l'amministratore" : "Entra"));
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    try {
-      await post(setup ? "/api/auth/setup" : "/api/auth/login", data);
-      location.reload();
-    } catch (ex) { err.hidden = false; err.textContent = ex.message; }
-  });
-  clear(document.getElementById("root"), h("div", { class: "login" }, h("div", { class: "card" },
-    h("span", { class: "brand-mark", html: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 19V5h6a5 5 0 0 1 0 10H9"/></svg>' }),
-    h("h1", {}, "Plancia"),
-    h("p", { class: "muted" }, setup ? "Primo avvio della modalità team: crea l'account amministratore. I dati già presenti diventano suoi." : "Accedi con il tuo account."),
-    setup && !session.can_setup ? h("div", { class: "banner warn" }, "Il primo amministratore si crea dal PC dove gira il server (http://127.0.0.1).") : null,
-    err, form)));
-}
-
 function serverDown() {
   if (document.getElementById("server-wait")) return;
   const started = Date.now();
@@ -280,11 +247,10 @@ function serverDown() {
 }
 
 async function init() {
-  setHandlers({ unauthorized: () => { if (isTeam()) location.reload(); }, unreachable: serverDown });
+  setHandlers({ unreachable: serverDown });
   let session;
   try { session = await get("/api/session"); } catch { serverDown(); return; }
   store.session = session;
-  if (session.mode === "team" && !session.user) { loginScreen(session); return; }
   await loadSchema();
   store.settings = await get("/api/settings");
   applyTheme(store.settings);
@@ -308,7 +274,6 @@ async function init() {
   setInterval(checkReminders, 300000);
   setTimeout(checkReminders, 5000);
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-  void isAdmin;
 }
 
 init();

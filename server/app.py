@@ -1,8 +1,6 @@
 """Server HTTP di Plancia: API JSON + file dell'interfaccia (PWA). Solo libreria standard.
 
-Due modalità:
-- personale (predefinita): risponde solo su 127.0.0.1, un utente, nessun login;
-- team (--team): più utenti con login, da avviare su un PC/server raggiungibile dai colleghi.
+Risponde solo a questo PC (127.0.0.1): un solo utente, nessun login.
 """
 import argparse
 import json
@@ -11,18 +9,16 @@ import mimetypes
 import re
 import socket
 import sqlite3
-import ssl
 import sys
 import threading
 from datetime import date, datetime, timedelta
 from http import HTTPStatus
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import attachments, auth, avvio, backup, crud, esterni, importer, legacy, ops, ricorrenze, rubrica
-from .crud import Ctx, Forbidden, NotFound, ValidationError
+from . import attachments, auth, avvio, backup, crud, esterni, importer, ops, ricorrenze, rubrica
+from .crud import Forbidden, NotFound, ValidationError
 from .db import connect, open_db
 from .schema import R, public_schema
 
@@ -59,9 +55,9 @@ class TextResponse:
 
 
 class Config:
-    def __init__(self, db_path, web_dir, team=False, port=DEFAULT_PORT, allowed_hosts=(), tls=False):
-        self.db_path, self.web_dir, self.team, self.port, self.tls = Path(db_path), Path(web_dir).resolve(), team, port, tls
-        self.allowed_hosts = {"127.0.0.1", "localhost", "[::1]"} | {h.lower() for h in allowed_hosts}
+    def __init__(self, db_path, web_dir, port=DEFAULT_PORT):
+        self.db_path, self.web_dir, self.port = Path(db_path), Path(web_dir).resolve(), port
+        self.allowed_hosts = {"127.0.0.1", "localhost", "[::1]"}
 
 
 class PlanciaServer(ThreadingHTTPServer):
@@ -74,10 +70,11 @@ class PlanciaServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def make_server(cfg: Config, host="127.0.0.1", certfile=None, keyfile=None):
+def make_server(cfg: Config, host="127.0.0.1"):
     conn = open_db(cfg.db_path)
     try:
         auth.ensure_local_user(conn)
+        ops.move_note_commands(conn)
         attachments.purge_orphans(conn)
         attachments.flush_trash(conn)
     finally:
@@ -89,13 +86,7 @@ def make_server(cfg: Config, host="127.0.0.1", certfile=None, keyfile=None):
     Handler.cfg = cfg
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     PlanciaServer.address_family = family
-    server = PlanciaServer((host, cfg.port), Handler)
-    if certfile:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(certfile, keyfile)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
-    return server
+    return PlanciaServer((host, cfg.port), Handler)
 
 
 # ---------------------------------------------------------------- rotte
@@ -135,42 +126,8 @@ def r_static_files(h, conn, q, ctx):
 
 @route("GET", r"/api/session", public=True)
 def r_session(h, conn, q, ctx):
-    user = None
-    if h.cfg.team:
-        u = h.current_user(conn)
-        user = auth.public_user(u) if u else None
-    else:
-        user = auth.public_user(dict(conn.execute("SELECT * FROM users WHERE id = 1").fetchone()))
-    return {"mode": "team" if h.cfg.team else "personale", "user": user, "version": VERSION,
-            "needs_setup": h.cfg.team and auth.needs_setup(conn), "can_setup": h.is_loopback()}
-
-
-@route("POST", r"/api/auth/setup", public=True)
-def r_setup(h, conn, q, ctx):
-    if not h.cfg.team:
-        raise Forbidden("Disponibile solo in modalità team")
-    if not h.is_loopback():
-        raise Forbidden("Il primo amministratore si crea dal PC dove gira il server")
-    b = h.body()
-    uid = auth.setup_admin(conn, b.get("name"), b.get("username"), b.get("password"))
-    h.set_session(auth.create_session(conn, uid))
-    return {"ok": True}
-
-
-@route("POST", r"/api/auth/login", public=True)
-def r_login(h, conn, q, ctx):
-    if not h.cfg.team:
-        return {"ok": True}
-    b = h.body()
-    h.set_session(auth.login(conn, b.get("username"), b.get("password"), h.client_address[0]))
-    return {"ok": True}
-
-
-@route("POST", r"/api/auth/logout", public=True)
-def r_logout(h, conn, q, ctx):
-    auth.logout(conn, h.cookie_token())
-    h.set_session("", clear=True)
-    return {"ok": True}
+    return {"mode": "personale", "user": auth.public_user(dict(conn.execute("SELECT * FROM users WHERE id = 1").fetchone())),
+            "version": VERSION}
 
 
 @route("GET", r"/api/schema")
@@ -182,8 +139,6 @@ def r_schema(h, conn, q, ctx):
 def r_settings(h, conn, q, ctx):
     s = ops.get_settings(conn)
     s["backup_dir_effective"] = str(backup.backup_dir(conn))
-    s["legacy_default"] = legacy.find_default()
-    s["has_data"] = legacy.has_data(conn)
     return s
 
 
@@ -476,29 +431,7 @@ def r_reminders(h, conn, q, ctx):
     return ops.reminders(conn, datetime.now(), ctx)
 
 
-# utenti
-@route("GET", r"/api/users")
-def r_users(h, conn, q, ctx):
-    return crud.list_items(conn, "users", {}, ctx)
 
-
-@route("POST", r"/api/users", admin=True)
-def r_user_create(h, conn, q, ctx):
-    if not h.cfg.team:
-        raise ValidationError("Gli utenti servono solo in modalità team")
-    return auth.create_user(conn, h.body(), ctx), 201
-
-
-@route("PUT", r"/api/users/(\d+)")
-def r_user_update(h, conn, q, ctx, uid):
-    b = h.body()
-    user = auth.update_user(conn, _int(uid), b, ctx)
-    if b.get("password") and user["id"] == ctx.user_id and h.cfg.team:
-        h.set_session(auth.create_session(conn, user["id"]))
-    return user
-
-
-# allegati
 @route("GET", r"/api/attachments")
 def r_att_list(h, conn, q, ctx):
     return attachments.list_for(conn, q.get("entity_type"), q.get("entity_id"), ctx)
@@ -567,18 +500,6 @@ def r_backup(h, conn, q, ctx):
     return result
 
 
-@route("POST", r"/api/legacy/import", admin=True)
-def r_legacy(h, conn, q, ctx):
-    b = h.body()
-    if legacy.has_data(conn):
-        safety = backup.ensure_daily_backup(conn, date.today(), force=True)
-        if safety["error"]:
-            raise ValidationError(f"Import annullato: il backup preliminare non è riuscito ({safety['error']})")
-    counts = legacy.import_legacy(conn, b.get("path") or legacy.find_default(), bool(b.get("replace")), ctx.user_id)
-    ops.put_settings(conn, {"legacy_db_path": b.get("path") or legacy.find_default()})
-    return {"counts": counts}
-
-
 # risorse generiche (in fondo: le rotte specifiche hanno la precedenza)
 _RES = "(" + "|".join(GENERIC) + ")"
 
@@ -642,26 +563,6 @@ class DeskHandler(BaseHTTPRequestHandler):
     def is_loopback(self):
         return self.client_address[0] in LOOPBACK
 
-    def cookie_token(self):
-        raw = self.headers.get("Cookie")
-        if not raw:
-            return None
-        try:
-            c = SimpleCookie(raw)
-        except Exception:
-            return None
-        return c[auth.COOKIE].value if auth.COOKIE in c else None
-
-    def current_user(self, conn):
-        return auth.user_for_token(conn, self.cookie_token())
-
-    def set_session(self, token, clear=False):
-        parts = [f"{auth.COOKIE}={token}", "Path=/", "HttpOnly", "SameSite=Strict"]
-        parts.append("Max-Age=0" if clear else f"Max-Age={auth.SESSION_DAYS * 86400}")
-        if self.cfg.tls:
-            parts.append("Secure")
-        self._extra_headers.append(("Set-Cookie", "; ".join(parts)))
-
     def _read(self, limit):
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -700,7 +601,7 @@ class DeskHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin is not None and origin != "null":
             p = urlparse(origin)
-            expected = ("https" if self.cfg.tls else "http", host)
+            expected = ("http", host)
             if (p.scheme, p.netloc.lower()) != expected:
                 return HTTPStatus.FORBIDDEN, "Richiesta non consentita: arriva da un altro sito"
         elif origin == "null":
@@ -753,10 +654,7 @@ class DeskHandler(BaseHTTPRequestHandler):
                     self._json(refusal[0], {"error": refusal[1]})
                     return
                 conn = connect(self.cfg.db_path)
-                ctx = self._ctx(conn, public)
-                if admin and not ctx.is_admin:
-                    raise Forbidden("Operazione riservata all'amministratore")
-                result = fn(self, conn, query, ctx, *match.groups())
+                result = fn(self, conn, query, crud.LOCAL, *match.groups())
                 status = HTTPStatus.OK
                 if isinstance(result, tuple):
                     result, status = result
@@ -772,8 +670,6 @@ class DeskHandler(BaseHTTPRequestHandler):
             raise NotFound("Risorsa non trovata")
         except (ValidationError, BadRequest) as e:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(e)})
-        except Unauthorized:
-            self._json(HTTPStatus.UNAUTHORIZED, {"error": "Accesso richiesto", "login": True})
         except Forbidden as e:
             self._json(HTTPStatus.FORBIDDEN, {"error": str(e) or "Non consentito"})
         except NotFound as e:
@@ -787,16 +683,6 @@ class DeskHandler(BaseHTTPRequestHandler):
         finally:
             if conn is not None:
                 conn.close()
-
-    def _ctx(self, conn, public):
-        if not self.cfg.team:
-            return crud.LOCAL
-        user = self.current_user(conn)
-        if user is None:
-            if public:
-                return Ctx(user_id=0, is_admin=False, team=True)
-            raise Unauthorized()
-        return Ctx(user_id=user["id"], is_admin=user["role"] == "admin", team=True)
 
     @staticmethod
     def _flush_trash(conn):
@@ -858,10 +744,6 @@ class DeskHandler(BaseHTTPRequestHandler):
         self._send(HTTPStatus.OK, ctype, target.read_bytes(), headers)
 
 
-class Unauthorized(Exception):
-    pass
-
-
 # ---------------------------------------------------------------- avvio
 
 def start_backup_thread(db_path, interval_s=3600):
@@ -899,12 +781,6 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--db", default=str(ROOT / "data" / "plancia.db"))
     p.add_argument("--no-log-file", action="store_true")
-    p.add_argument("--team", action="store_true", help="modalità team: più utenti con login")
-    p.add_argument("--host", default="127.0.0.1", help="indirizzo di ascolto (in team, es. 0.0.0.0)")
-    p.add_argument("--allowed-host", action="append", default=[],
-                   help="nome con cui i colleghi raggiungono il server (es. plancia.azienda.local); ripetibile")
-    p.add_argument("--cert", help="certificato TLS (PEM) per HTTPS")
-    p.add_argument("--key", help="chiave privata TLS (PEM)")
     p.add_argument("--auto", action="store_true", help="avvio dall'attività pianificata: rispetta il fermo chiesto con install.ps1 -Stop")
     args = p.parse_args(argv)
     db_path = Path(args.db)
@@ -914,21 +790,14 @@ def main(argv=None):
         raise SystemExit(0)
     if not args.auto:
         avvio.clear_stop(db_path.parent)  # un avvio a mano toglie il fermo
-    if args.host not in ("127.0.0.1", "localhost", "::1") and not args.team:
-        log.error("Per accettare connessioni da altri PC serve la modalità team (--team)")
-        raise SystemExit(2)
-    if args.team and args.host not in ("127.0.0.1", "localhost", "::1") and not args.cert:
-        log.warning("Modalità team senza HTTPS: usa --cert/--key o un reverse proxy HTTPS (le password viaggerebbero in chiaro)")
-    cfg = Config(db_path, ROOT / "web", team=args.team, port=args.port, allowed_hosts=args.allowed_host, tls=bool(args.cert))
+    cfg = Config(db_path, ROOT / "web", port=args.port)
     try:
-        server = make_server(cfg, args.host, args.cert, args.key)
+        server = make_server(cfg)
     except OSError:
         log.warning("Plancia già in esecuzione sulla porta %s (oppure porta occupata)", args.port)
         raise SystemExit(0)
     start_backup_thread(db_path)
-    scheme = "https" if args.cert else "http"
-    log.info("Plancia %s avviata su %s://%s:%s (modalità %s)", VERSION, scheme, args.host, args.port,
-             "team" if args.team else "personale")
+    log.info("Plancia %s avviata su http://127.0.0.1:%s", VERSION, args.port)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -4,13 +4,12 @@ import { attachmentsBox } from "./attachments.js";
 import { pasteImages } from "./paste.js";
 import { isRich, richEditor } from "./richtext.js";
 import {
-  autoGrow, closePanel, combo, confirmDialog, h, isTeam, label, loadCompanies, loadContacts, loadCustomers, loadProjects, loadUsers, onSubmitOnce,
+  autoGrow, closePanel, combo, confirmDialog, h, label, loadCompanies, loadContacts, loadCustomers, loadProjects, onSubmitOnce,
   openPanel, resolveCombos, showError, store, toast, invalidate,
 } from "./ui.js";
 
-const FK_LOADERS = { customers: loadCustomers, projects: loadProjects, users: loadUsers, contacts: loadContacts, companies: loadCompanies,
+const FK_LOADERS = { customers: loadCustomers, projects: loadProjects, contacts: loadContacts, companies: loadCompanies,
   consultations: () => get("/api/consultations") };
-const TEAM_ONLY = new Set(["visibility", "assignee_id"]);
 const URL_OF = (res) => `/api/${res}`;
 
 const consultationDate = (iso) => {
@@ -22,7 +21,6 @@ function fkOptions(target, items, value, field) {
   let list = items || [];
   if (target === "customers") list = list.filter((c) => c.active || String(c.id) === String(value));
   if (target === "projects") list = list.filter((p) => p.status !== "chiuso" || String(p.id) === String(value));
-  if (target === "users") list = list.filter((u) => u.active || String(u.id) === String(value));
   if (target === "contacts" && field === "consultant_id") list = list.filter((c) => c.is_consultant || String(c.id) === String(value));
   if (target === "consultations") list = list.filter((c) => c.status !== "chiusa" || String(c.id) === String(value)).sort((a, b) => a.date_start.localeCompare(b.date_start));
   const text = (x) => target === "customers" ? (x.code ? `${x.code} · ${x.name}` : x.name)
@@ -30,7 +28,7 @@ function fkOptions(target, items, value, field) {
       : target === "contacts" ? (x.company ? `${x.name} — ${x.company}` : x.name)
         : target === "consultations" ? [consultationDate(x.date_start), x.consultant_name, x.customer_code || x.customer_name, x.title].filter(Boolean).join(" · ")
           : (x.name || x.title);
-  return [["", target === "users" ? "Nessuno" : "—"], ...list.map((x) => [x.id, text(x)])];
+  return [["", "—"], ...list.map((x) => [x.id, text(x)])];
 }
 
 const customerLabel = (c) => (c.code ? `${c.code} · ${c.name}` : c.name);
@@ -117,7 +115,7 @@ export function widget(name, spec, value, fk = {}) {
         const doc = name === "body"; // il testo delle procedure: titoli, codice e link; prima si scriveva con i simboli
         return richEditor({ name, id: `f-${name}`, value: value ?? "", mode: doc ? "doc" : "base", legacy: doc ? "markdown" : "plain" });
       }
-      return autoGrow(h("textarea", { ...common, rows: name === "command" ? 3 : 4, value: value ?? "", class: name === "command" ? "mono" : "" }));
+      return autoGrow(h("textarea", { ...common, rows: 4, value: value ?? "" }));
     case "enum":
       return h("select", common, spec.options.map((o) => h("option", { value: o, selected: o === value }, label(o))));
     case "fk": {
@@ -177,7 +175,6 @@ export async function openEditor(resource, item, opts = {}) {
   const isNew = !item?.id;
   const values = { ...(schema.defaults || {}), ...(item || {}), ...(opts.prefill || {}) };
   const hide = new Set(opts.hide || []);
-  if (!isTeam()) TEAM_ONLY.forEach((f) => hide.add(f));
   const layout = (opts.layout || schema.form || Object.keys(schema.fields).map((f) => [f]))
     .map((row) => row.filter((f) => !hide.has(f) && schema.fields[f])).filter((row) => row.length);
   const used = Object.fromEntries(layout.flat().map((f) => [f, schema.fields[f]]));
@@ -247,5 +244,4 @@ export function invalidateFor(resource) {
   if (resource === "projects") invalidate("projects");
   if (resource === "contacts") invalidate("contacts", "companies");
   if (resource === "companies") invalidate("companies");
-  if (resource === "users") invalidate("users");
 }

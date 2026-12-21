@@ -256,9 +256,7 @@ export function initials(name) {
 
 // ------------------------------------------------------------------ stato condiviso
 export const store = { schema: null, session: null, settings: null, customers: null, projects: null, users: null, contacts: null, companies: null };
-export const isTeam = () => store.session?.mode === "team";
 export const me = () => store.session?.user || { id: 1, name: "Io", role: "admin" };
-export const isAdmin = () => !isTeam() || me().role === "admin";
 export function label(value) {
   return store.schema?.enum_labels?.[value] ?? value ?? "";
 }
@@ -272,7 +270,6 @@ const cached = (key, url) => async (force = false) => {
 };
 export const loadCustomers = cached("customers", "/api/customers");
 export const loadProjects = cached("projects", "/api/projects");
-export const loadUsers = cached("users", "/api/users");
 export const loadContacts = cached("contacts", "/api/contacts");
 export function invalidate(...keys) { for (const k of keys) store[k] = null; }
 

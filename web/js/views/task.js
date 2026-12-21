@@ -3,21 +3,20 @@ import { get, put, qs } from "../api.js";
 import { openTaskEditor } from "../editors.js";
 import { taskRow } from "../rows.js";
 import {
-  addDays, avatar, clear, customerChip, customerFilter, dueClass, fmtDue, h, icon, isTeam, label, loadCustomers, loadProjects,
-  loadUsers, pageHead, segmented, select, showError, todayISO,
+  addDays, clear, customerChip, customerFilter, dueClass, fmtDue, h, icon, label, loadCustomers, loadProjects,
+  pageHead, segmented, select, showError, todayISO,
 } from "../ui.js";
 
-const state = { customer_id: "", project_id: "", priority: "", assignee: "", q: "", mode: localStorage.getItem("plancia-task-mode") || "lista" };
+const state = { customer_id: "", project_id: "", priority: "", q: "", mode: localStorage.getItem("plancia-task-mode") || "lista" };
 
 export async function render(root, ctx) {
   Object.assign(state, Object.fromEntries(Object.entries(ctx.query).filter(([k]) => k in state)));
-  const [customers, projects, users] = await Promise.all([loadCustomers(), loadProjects(), isTeam() ? loadUsers() : []]);
+  const [customers, projects] = await Promise.all([loadCustomers(), loadProjects()]);
   const body = h("div");
   const reload = () => load().catch(showError);
 
   async function load() {
     const f = { customer_id: state.customer_id, project_id: state.project_id, priority: state.priority, q: state.q };
-    if (state.assignee === "me") f.mine = "1"; else if (state.assignee) f.assignee_id = state.assignee;
     const [open, closed] = await Promise.all([
       get(`/api/tasks${qs({ ...f, open: "1" })}`),
       state.mode === "kanban" ? get(`/api/tasks${qs({ ...f, status: "chiuso", limit: 20 })}`) : Promise.resolve([]),
@@ -48,8 +47,7 @@ export async function render(root, ctx) {
         h("span", { class: `prio ${t.priority}`, style: { marginTop: "6px" } }),
         h("div", { class: "body" }, h("div", { class: "ttl", style: status === "chiuso" ? { textDecoration: "line-through", color: "var(--muted)" } : null }, t.title),
           h("div", { class: "sub" }, customerChip(t), t.subtasks_total ? h("span", { class: "progress-txt" }, `${t.subtasks_done}/${t.subtasks_total}`) : null,
-            t.due_date && status !== "chiuso" ? h("span", { class: dueClass(t.due_date) }, fmtDue(t.due_date)) : null)),
-        isTeam() && t.assignee_name ? avatar(t.assignee_name) : null)));
+            t.due_date && status !== "chiuso" ? h("span", { class: dueClass(t.due_date) }, fmtDue(t.due_date)) : null)))));
       col.addEventListener("dragover", (e) => { e.preventDefault(); col.classList.add("drop-over"); });
       col.addEventListener("dragleave", (e) => { if (!col.contains(e.relatedTarget)) col.classList.remove("drop-over"); });
       col.addEventListener("drop", async (e) => {
@@ -75,7 +73,6 @@ export async function render(root, ctx) {
       customerFilter(customers, state.customer_id, setF("customer_id")),
       select("project_id", [["", "Tutti i progetti"], ...projects.filter((p) => p.status !== "chiuso").map((p) => [p.id, p.name])], state.project_id, { "aria-label": "Progetto", onchange: setF("project_id") }),
       select("priority", [["", "Ogni priorità"], ...["alta", "media", "bassa"].map((p) => [p, label(p)])], state.priority, { "aria-label": "Priorità", onchange: setF("priority") }),
-      isTeam() ? select("assignee", [["", "Tutto il team"], ["me", "Assegnati a me"], ...users.filter((u) => u.active).map((u) => [u.id, u.name])], state.assignee, { "aria-label": "Assegnatario", onchange: setF("assignee") }) : null,
       h("a", { class: "btn btn-ghost", href: "#/archivio" }, "Archivio dei chiusi")),
     body);
   await load();

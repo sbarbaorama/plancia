@@ -6,7 +6,7 @@ import { applyFont, fontButton, printFontStyle } from "./fonts.js";
 import { imagesOf, pasteImages } from "./paste.js";
 import { renderRich, toPlain } from "./richtext.js";
 import {
-  addDays, autoGrow, badge, customerChip, dueClass, choiceDialog, clear, closePanel, confirmDialog, copyText, fmtDate, fmtDateTime, h, icon, isTeam, label,
+  addDays, autoGrow, badge, customerChip, dueClass, choiceDialog, clear, closePanel, confirmDialog, copyText, fmtDate, fmtDateTime, h, icon, label,
   loadContacts, loadCustomers, loadProjects, nowLocal, onSubmitOnce, openPanel, popMenu, printDoc, resolveCombos, showError, store, toast, todayISO,
 } from "./ui.js";
 
@@ -108,7 +108,7 @@ export async function openTaskEditor(task, { prefill = {}, onSave = changed } = 
         task.meeting_id ? h("a", { href: `#/riunioni/${task.meeting_id}`, onclick: () => closePanel() }, `Dal verbale: ${task.meeting_title}`) : null,
         task.consultation_id ? h("a", { href: `#/consulenze?id=${task.consultation_id}`, onclick: () => closePanel() }, "Apri la consulenza") : null,
         task.minutes_spent ? h("span", {}, `Tempo registrato: ${Math.round(task.minutes_spent)} min`) : null,
-        task.created_at ? h("span", {}, `Creato ${fmtDateTime(task.created_at)}${task.owner_name && isTeam() ? ` da ${task.owner_name}` : ""}`) : null) : null,
+        task.created_at ? h("span", {}, `Creato ${fmtDateTime(task.created_at)}`) : null) : null,
       !isNew ? (historyBox = h("details", {}, h("summary", { class: "small" }, "Storico delle modifiche"), h("ul", { class: "list history" }))) : null,
     ],
     footExtra: () => isNew ? null : [
@@ -125,7 +125,7 @@ export async function openTaskEditor(task, { prefill = {}, onSave = changed } = 
       if (!historyBox.open) return;
       const items = await get(`/api/tasks/${task.id}/history`);
       clear(historyBox.querySelector("ul"), items.map((l) => h("li", {}, h("b", {}, `${fmtDateTime(l.at)} · ${l.action}`),
-        l.user_name && isTeam() ? ` (${l.user_name})` : "", l.detail ? h("div", { class: "muted" }, l.detail) : null)));
+        l.detail ? h("div", { class: "muted" }, l.detail) : null)));
     }, { once: true });
     return form;
   });
@@ -271,7 +271,7 @@ export const openNoteEditor = (n, { prefill = {}, onSave = changed } = {}) => op
   footExtra: () => n?.id ? h("button", { class: "btn", type: "button", onclick: () => { closePanel(); noteToTask(n); } }, "→ Task") : null,
 });
 export function noteToTask(n) {
-  openTaskEditor(null, { prefill: { title: n.title || (n.body || "").split("\n")[0].slice(0, 200), notes: [n.body, n.command].filter(Boolean).join("\n\n"),
+  openTaskEditor(null, { prefill: { title: n.title || (n.body || "").split("\n")[0].slice(0, 200), notes: n.body || "",
     customer_id: n.customer_id, project_id: n.project_id } });
 }
 

@@ -5,15 +5,14 @@ import { newsCard, weatherCard, weatherChip } from "../esterni.js";
 import { HEIGHTS, PANELS, ZONES, loadLayout, panelTitle, resetLayout, saveLayout } from "../home.js";
 import { changeRow, consultationRow, deadlineRow, eventRow, list, taskRow, waitRow } from "../rows.js";
 import {
-  addDays, card, clear, fmtDate, fmtLongDate, fmtMin, h, icon, kpi, me, mondayOf, plural, popMenu, store, toast,
+  addDays, card, clear, fmtDate, fmtLongDate, fmtMin, h, icon, kpi, mondayOf, plural, popMenu, toast,
 } from "../ui.js";
 
 let editing = false;
 
 function greeting() {
   const hr = new Date().getHours();
-  const name = store.session?.mode === "team" ? `, ${me().name.split(" ")[0]}` : "";
-  return `${hr < 13 ? "Buongiorno" : hr < 18 ? "Buon pomeriggio" : "Buonasera"}${name}`;
+  return hr < 13 ? "Buongiorno" : hr < 18 ? "Buon pomeriggio" : "Buonasera";
 }
 
 /** Un pannello che si riempie dopo (dati presi a parte). */
@@ -58,7 +57,7 @@ function builders(d) {
     notes: () => lazyCard("Post-it fissati", async () => {
       const notes = (await get("/api/sticky_notes")).filter((n) => n.pinned);
       return notes.length ? h("div", { class: "mini-notes" }, notes.slice(0, 8).map((n) => h("article", { class: `postit mini ${n.color}`, onclick: () => openNoteEditor(n) },
-        n.title ? h("b", {}, n.title) : null, h("div", { class: "body" }, (n.body || n.command || "").slice(0, 220)))))
+        n.title ? h("b", {}, n.title) : null, h("div", { class: "body" }, (n.body || "").slice(0, 220)))))
         : h("div", { class: "empty" }, "Nessun post-it fissato. In Note usa la puntina per fissarne uno.");
     }, { actions: h("a", { class: "btn btn-sm", href: "#/note" }, "Note") }),
     procedures: () => lazyCard("Procedure in evidenza", async () => {
