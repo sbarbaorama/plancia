@@ -76,6 +76,8 @@ export function outlookCard(s, reload) {
   const status = h("div", { class: "small stack", style: { gap: "4px" } });
   const draw = (st) => clear(status,
     st.outlook_last_sync ? h("div", {}, `Ultima lettura: ${fmtDateTime(st.outlook_last_sync.slice(0, 16))} · ${st.outlook_count} appuntamenti`) : h("div", { class: "muted" }, "Mai letto finora."),
+    st.outlook_source ? h("div", { class: "muted" }, st.outlook_source) : null,
+    st.outlook_warning ? h("div", { style: { color: "var(--warn-ink)" } }, st.outlook_warning) : null,
     st.outlook_reader ? h("div", { class: "muted" }, st.outlook_reader.alive ? "Lettore del calendario: attivo" : "Lettore del calendario: non attivo (parte con «Aggiorna adesso» o al prossimo accesso a Windows)") : null,
     st.outlook_last_error ? h("div", { style: { color: "var(--warn-ink)" } }, st.outlook_last_error) : null);
   draw(s);

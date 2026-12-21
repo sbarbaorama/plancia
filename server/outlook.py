@@ -372,9 +372,47 @@ def import_file(conn, data_dir, today=None, only_if_new=True):
         ops.put_settings(conn, {"outlook_last_error": msg}, internal=True)
         return {"ok": False, "error": msg}
     stats = import_payload(conn, payload, today)
-    ops.put_settings(conn, {"outlook_last_sync": now_iso(), "outlook_last_error": None, "outlook_count": stats["events"]}, internal=True)
+    _save_ok(conn, payload, stats)
     log.info("Calendario di Outlook: %s", stats)
     return {"ok": True, **stats}
+
+
+MODES = {0: "senza Exchange", 100: "offline", 200: "in cache, offline", 300: "disconnesso", 400: "in cache, disconnesso",
+         500: "in cache, solo intestazioni", 600: "in cache", 700: "in cache", 800: "online"}
+
+
+def describe_source(src) -> tuple:
+    """(da dove legge, avviso o None) a partire da «source» del lettore."""
+    if not isinstance(src, dict) or not src:
+        return None, None
+    mode = src.get("mode")
+    store = src.get("store") or "?"
+    bits = [f"profilo «{src['profile']}»"] if src.get("profile") else []
+    if mode in MODES:
+        bits.append(f"Exchange {MODES[mode]}" if mode else MODES[mode])
+    text = f"Letto da: {store}" + (f" ({', '.join(bits)})" if bits else "")
+    accounts = [a for a in src.get("accounts") or [] if a]
+    if accounts:
+        text += " · account nel profilo: " + ", ".join(accounts)
+    warn = None
+    f = str(src.get("store_file") or "").lower()
+    if src.get("offline") or mode in (100, 200, 300, 400):
+        warn = ("Outlook classico è offline o disconnesso dal server di posta: il calendario che vede non si aggiorna. "
+                "Aprilo, controlla in basso a destra che sia «Connesso» e che in Invio/ricezione non sia attivo «Lavora offline».")
+    elif f.endswith(".pst"):
+        warn = ("Outlook classico legge il calendario da un file .pst (un archivio o un account POP/IMAP), non dalla tua casella: "
+                "per questo vedi appuntamenti vecchi. In Outlook classico, File → Impostazioni account → File di dati, "
+                "imposta come predefinita la tua casella (Exchange/Microsoft 365).")
+    elif mode == 0:
+        warn = ("Il profilo di Outlook classico non ha una casella Exchange/Microsoft 365: probabilmente non è lo stesso account "
+                "che usi nel nuovo Outlook.")
+    return text, warn
+
+
+def _save_ok(conn, payload, stats):
+    text, warn = describe_source(payload.get("source"))
+    ops.put_settings(conn, {"outlook_last_sync": now_iso(), "outlook_last_error": None, "outlook_count": stats["events"],
+                            "outlook_source": text, "outlook_warning": warn}, internal=True)
 
 
 def explain(err, diag=None) -> str:
@@ -408,7 +446,7 @@ def explain(err, diag=None) -> str:
 
 
 
-def sync(conn, data_dir: Path, force=False, runner=None, today=None, wait_s=75, launch=None) -> dict:
+def sync(conn, data_dir: Path, force=False, runner=None, today=None, wait_s=120, launch=None) -> dict:
     """«Aggiorna adesso»: chiede al lettore una lettura subito, la aspetta e la importa.
     runner: lettura diretta (per le prove)."""
     if not _lock.acquire(blocking=False):
@@ -422,7 +460,7 @@ def sync(conn, data_dir: Path, force=False, runner=None, today=None, wait_s=75, 
                 ops.put_settings(conn, {"outlook_last_error": msg}, internal=True)
                 return {"ok": False, "error": msg}
             stats = import_payload(conn, payload, today)
-            ops.put_settings(conn, {"outlook_last_sync": now_iso(), "outlook_last_error": None, "outlook_count": stats["events"]}, internal=True)
+            _save_ok(conn, payload, stats)
             return {"ok": True, **stats}
         if os.name != "nt" and launch is None:
             raise ValidationError("Il calendario di Outlook classico si legge solo su Windows")
