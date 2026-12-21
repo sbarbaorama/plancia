@@ -298,7 +298,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     await page.waitForSelector("#panel.open .subtask");
     const third = page.locator(".subtask textarea.line:not(.outcome)").nth(2);
     await third.focus(); await page.keyboard.press("Alt+ArrowUp"); await page.keyboard.press("Alt+ArrowUp");
-    await page.selectOption("#f-next_mode", "settimana");
+    await page.selectOption("#f-_repeat", "w1");
     await page.click("#panel button:has-text(\"Chiudi giornata\")"); await page.waitForTimeout(900);
     const all = await api("GET", "/api/consultations");
     const next = all.find((x) => x.date_start === "2027-04-13");
@@ -501,6 +501,45 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     const marks = await page.$$eval(".search-results mark", (els) => els.map((e) => e.textContent.toLowerCase()));
     assert(marks.includes("nastro") && marks.includes("mario"), JSON.stringify(marks));
     assert(!(await page.textContent("main")).includes("\u0002"), "restano i marcatori nel testo");
+  });
+
+  await check("Consulenti: ordine con residuo, ore a mano, modello e settimane alterne", async () => {
+    const anna = await api("POST", "/api/contacts", { name: "Anna Neri", is_consultant: true, hours_per_day: 7 });
+    const y = new Date().getFullYear();
+    await api("POST", "/api/consultant_orders", { consultant_id: anna.id, title: "Ordine Anna", date_from: `${y - 1}-01-01`, date_to: `${y + 1}-12-31`, hours_total: 70 });
+    const c = await api("POST", "/api/consultations", { consultant_id: anna.id, date_start: "2020-03-02", date_end: "2020-03-03" });
+    // fuori dal periodo dell'ordine: nessun ordine
+    assert(c.hours_effective === 14 && !c.order_effective_id, JSON.stringify([c.hours_effective, c.order_effective_id]));
+    const d = new Date(); d.setDate(d.getDate() - 1); const ieri = d.toISOString().slice(0, 10);
+    const c2 = await api("POST", "/api/consultations", { consultant_id: anna.id, date_start: ieri });
+    await page.evaluate(async (id) => (await import("/js/editors.js")).openConsultationEditor({ id }), c2.id);
+    await page.waitForSelector("#panel.open #f-hours");
+    const ph = await page.getAttribute("#f-hours", "placeholder");
+    assert(ph.startsWith("7"), `ore automatiche: ${ph}`);
+    await page.fill("#f-hours", "3.5");
+    await page.selectOption("#f-_repeat", "w2");
+    await click('#panel button[type="submit"]'); await page.waitForTimeout(700);
+    const saved = await api("GET", `/api/consultations/${c2.id}`);
+    assert(saved.hours === 3.5 && saved.next_mode === "settimana" && saved.next_weeks === 2, JSON.stringify([saved.hours, saved.next_mode, saved.next_weeks]));
+    await page.goto(`${BASE}/#/consulenze/consulente/${anna.id}`);
+    await page.waitForSelector(".order-row", { timeout: 10000 });
+    const txt = await page.textContent(".order-row");
+    assert(txt.includes("3,5 h") && txt.includes("66,5 h"), txt);
+    // salva come modello e crea una consulenza dal modello
+    await page.evaluate(async (id) => (await import("/js/editors.js")).openConsultationEditor({ id }), c2.id);
+    await page.waitForSelector("#panel.open #f-hours");
+    await click('#panel button[aria-label="Altre azioni"]');
+    await click('.menu[role=menu] >> text=Salva come modello');
+    await page.waitForTimeout(600);
+    const tpls = await api("GET", "/api/consultation_templates");
+    assert(tpls.some((t) => t.consultant_id === anna.id && t.next_weeks === 2), JSON.stringify(tpls));
+    await page.goto(`${BASE}/#/consulenze`); await page.waitForSelector(".page-head");
+    await click('.page-head button:has-text("Nuova consulenza")');
+    await click('.menu[role=menu] >> text=Da modello');
+    await page.fill('dialog[open] input[aria-label="Data"]', `${y + 1}-02-02`);
+    await click('dialog[open] button:has-text("Crea")'); await page.waitForTimeout(600);
+    const all = await api("GET", `/api/consultations?consultant_id=${anna.id}`);
+    assert(all.some((x) => x.date_start === `${y + 1}-02-02` && x.template_id), JSON.stringify(all.map((x) => x.date_start)));
   });
 
   await check("nessun errore JavaScript", async () => { assert(!errors.length, errors.join(" | ")); });

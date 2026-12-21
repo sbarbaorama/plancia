@@ -14,6 +14,7 @@ class RicercaTest(unittest.TestCase):
     def setUp(self):
         self.conn = app.open_db(Path(tempfile.mkdtemp()) / "p.db")
         auth.ensure_local_user(self.conn)
+        self.addCleanup(self.conn.close)
         self.cu = crud.create_item(self.conn, "customers", {"name": "Comune di Verona", "code": "CVM"}, L)
         self.t1 = crud.create_item(self.conn, "tasks", {"title": "Verificare backup notturno", "customer_id": self.cu["id"],
                                                         "notes": "<p>Controllare il <b>nastro</b> e la città</p>"}, L)

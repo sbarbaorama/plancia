@@ -10,6 +10,22 @@ def _casefold(value):
     return value.casefold() if isinstance(value, str) else value
 
 
+def workdays(start, end):
+    """Giornate di consulenza tra due date (comprese): i giorni lunedì-venerdì; se sono solo sabato/domenica, i giorni."""
+    from datetime import date, timedelta
+    try:
+        a, b = date.fromisoformat(str(start)[:10]), date.fromisoformat(str(end or start)[:10])
+    except ValueError:
+        return 0
+    if b < a:
+        return 0
+    days = (b - a).days + 1
+    if days > 3700:
+        return 0
+    work = sum(1 for i in range(days) if (a + timedelta(days=i)).weekday() < 5)
+    return work or days
+
+
 def connect(path) -> sqlite3.Connection:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -20,6 +36,7 @@ def connect(path) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout = 10000")
     # Ricerca senza distinzione maiuscole/minuscole anche per le lettere accentate.
     conn.create_function("casefold", 1, _casefold, deterministic=True)
+    conn.create_function("workdays", 2, workdays, deterministic=True)
     return conn
 
 

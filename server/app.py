@@ -325,6 +325,31 @@ def r_cons_dup(h, conn, q, ctx, cid):
     return ops.duplicate_consultation(conn, _int(cid), _date(h.body(), "date_start"), ctx), 201
 
 
+@route("POST", r"/api/consultations/from_template")
+def r_cons_from_tpl(h, conn, q, ctx):
+    b = h.body()
+    start = _date(b, "date_start")
+    end = _date(b, "date_end")
+    extra = {k: b.get(k) for k in ("customer_id", "location", "hours", "order_id")}
+    return ops.consultation_from_template(conn, b.get("template_id"), start.isoformat() if start else None,
+                                          end.isoformat() if end else None, extra, ctx), 201
+
+
+@route("POST", r"/api/consultations/(\d+)/template")
+def r_cons_to_tpl(h, conn, q, ctx, cid):
+    return ops.template_from_consultation(conn, _int(cid), h.body().get("name"), ctx), 201
+
+
+@route("GET", r"/api/consultants/(\d+)")
+def r_consultant(h, conn, q, ctx, cid):
+    return ops.consultant_summary(conn, _int(cid), None, ctx)
+
+
+@route("GET", r"/api/consultant_orders/(\d+)/usage")
+def r_order_usage(h, conn, q, ctx, oid):
+    return ops.order_usage(conn, _int(oid), None, ctx)
+
+
 # ore
 @route("GET", r"/api/timer")
 def r_timer(h, conn, q, ctx):
