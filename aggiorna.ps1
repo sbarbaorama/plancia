@@ -2,21 +2,33 @@
 #
 #   powershell -ExecutionPolicy Bypass -File aggiorna.ps1
 #
+# Dall'app (Impostazioni > Versione > Aggiorna ora) parte con -Silenzioso: niente finestre, il
+# registro va in data\aggiornamento.log e alla fine non si apre il browser (l'app si ricarica da sola).
+#
 # Ferma il server, scarica il codice nuovo, lo copia sopra quello vecchio e riavvia con install.ps1.
 # Le cartelle data (i tuoi dati) e backups NON vengono toccate: si aggiorna solo il codice.
 # Se la cartella e' un clone git (c'e' .git) usa "git pull" al posto dello scaricamento.
 param(
     [string]$Repo = 'sbarbaorama/plancia',
-    [string]$Branch = 'main'
+    [string]$Branch = 'main',
+    [switch]$Silenzioso
 )
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Install = Join-Path $Root 'install.ps1'
+$DataDir = Join-Path $Root 'data'
+New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+if ($Silenzioso) { Start-Transcript -Path (Join-Path $DataDir 'aggiornamento.log') -Force | Out-Null }
 
 function Fail($msg) {
     Write-Host $msg -ForegroundColor Red
-    Write-Host 'Il codice di prima e i tuoi dati sono rimasti com''erano. Per riavviare: powershell -ExecutionPolicy Bypass -File install.ps1'
+    Write-Host 'I tuoi dati sono rimasti com''erano. Per riavviare: powershell -ExecutionPolicy Bypass -File install.ps1'
+    if ($Silenzioso) {
+        # il server era gia' fermo? lo si riaccende con il codice che c'e'
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $Install -NoBrowser | Out-Null
+        Stop-Transcript | Out-Null
+    }
     exit 1
 }
 
@@ -55,12 +67,28 @@ if ($useGit) {
     Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# versione installata (l'ultima modifica pubblicata), se GitHub risponde
-try {
-    $c = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/commits/$Branch" -UseBasicParsing -Headers @{ 'User-Agent' = 'Plancia' }
-    Write-Host ("Versione: " + $c.sha.Substring(0, 7) + " del " + ([datetime]$c.commit.committer.date).ToString('dd/MM/yyyy HH:mm'))
-} catch { }
+# versione installata (l'ultima modifica pubblicata): la si scrive in data\versione.json per l'app
+$sha = $null; $when = $null
+if ($useGit) {
+    Push-Location $Root
+    try { $sha = (git rev-parse HEAD).Trim(); $when = (git log -1 --format=%cI).Trim() } catch { } finally { Pop-Location }
+} else {
+    try {
+        $c = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/commits/$Branch" -UseBasicParsing -Headers @{ 'User-Agent' = 'Plancia' }
+        $sha = $c.sha; $when = $c.commit.committer.date
+    } catch { }
+}
+if ($sha) {
+    $info = @{ sha = $sha; date = "$when"; updated = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss') } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText((Join-Path $DataDir 'versione.json'), $info)
+    Write-Host ("Versione: " + $sha.Substring(0, 7))
+}
 
 # --- 4. riavvia con lo script nuovo
 Write-Host 'Codice aggiornato. Riavvio...' -ForegroundColor Green
-& powershell -NoProfile -ExecutionPolicy Bypass -File $Install
+if ($Silenzioso) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $Install -NoBrowser
+    Stop-Transcript | Out-Null
+} else {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $Install
+}

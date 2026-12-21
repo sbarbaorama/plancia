@@ -11,7 +11,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from server import app, esterni
+from server import app, db, esterni, ops, versione
 from tests.test_esterni import ATOM, FORECAST, GEO, RSS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,12 +49,16 @@ class UiSmoke(unittest.TestCase):
             if "news.google.com" in url:
                 return RSS.encode()
             return ATOM.encode()
+        orig_v, versione.fetch_latest = versione.fetch_latest, lambda: {"sha": "f" * 40, "date": "2030-01-01T00:00:00Z", "message": "Versione di prova"}
+        self.addCleanup(setattr, versione, "fetch_latest", orig_v)
         orig, esterni.fetch = esterni.fetch, fake
         esterni.clear_cache()
         self.addCleanup(setattr, esterni, "fetch", orig)
         tmp = Path(tempfile.mkdtemp())
         cfg = app.Config(tmp / "data" / "plancia.db", ROOT / "web", port=0)
         server = app.make_server(cfg)
+        with db.connect(cfg.db_path) as conn:  # i backup della prova restano nella cartella temporanea
+            ops.put_settings(conn, {"backup_dir": str(tmp / "backup")}, internal=True)
         cfg.port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

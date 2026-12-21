@@ -844,3 +844,14 @@ a.badge:hover { text-decoration: none; filter: brightness(.97); }
 .boot-late h1 { font-size: 22px; margin-bottom: 10px; }
 .boot-late code { font-family: var(--mono); font-size: 12.5px; background: var(--surface-3); padding: 2px 5px; border-radius: 4px; }
 @keyframes boot-show { to { opacity: 1; } }
+
+/* ------------------------------------------------------------------ manutenzione */
+.nav a.has-update { position: relative; }
+.nav a.has-update::after { content: ""; position: absolute; top: 8px; left: 26px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn-solid); box-shadow: 0 0 0 2px var(--side); }
+.backup-list .item { gap: 8px; padding: 6px 0; }
+.backup-list .t-title { font-size: 13.5px; }
+
+/* ------------------------------------------------------------------ ricerca */
+mark { background: var(--warn-soft); color: inherit; border-radius: 3px; padding: 0 1px; }
+.search-results .snippet { color: var(--muted); margin-top: 2px; }
+.search-kinds { flex-wrap: wrap; }

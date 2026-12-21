@@ -545,3 +545,10 @@ export function sortableTable({ columns, items, sort, onSort, onRow }) {
     h("tbody", {}, sortItems(items, columns, sort).map((it) => h("tr", { style: onRow ? { cursor: "pointer" } : null, onclick: onRow ? () => onRow(it) : null },
       columns.map((c) => h("td", { class: c.cls || "" }, c.cell ? c.cell(it) : it[c.key] ?? ""))))));
 }
+
+/** Testo della ricerca con le parole trovate tra \u0002 e \u0003 → nodi con <mark>. */
+export function marked(text) {
+  if (!text) return [];
+  return String(text).split(/(\u0002[^\u0003]*\u0003)/).filter(Boolean)
+    .map((part) => (part[0] === "\u0002" ? h("mark", {}, part.slice(1, -1)) : document.createTextNode(part.replace(/[\u0002\u0003]/g, ""))));
+}

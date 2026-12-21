@@ -64,6 +64,7 @@ Se hai ancora Activity Desk, toglila dall'avvio automatico con `install.ps1 -Uni
 ### Comandi rapidi
 
 - **Ctrl K** (o `/`) apre la palette: cerca in tutto, vai a una sezione, crea qualunque cosa.
+- **Ricerca:** trova le schede che contengono tutte le parole scritte, in qualsiasi ordine e anche solo l'inizio (`nastr` trova *nastro*), senza badare ad accenti e maiuscole; conta anche il cliente (`cvm backup`). I risultati sono in ordine di pertinenza (le cose chiuse in fondo), con le parole evidenziate e un estratto del testo; nella pagina *Cerca* puoi filtrare per tipo.
   Scrivendo `task @CVM verificare backup ven` si crea subito un task per il cliente CVM con scadenza venerdì (accetta `oggi`, `domani`, i giorni della settimana e `gg/mm`; `!` = priorità alta). `nota …` salva nell'Inbox.
 - **N** nuovo task · **Ctrl Invio** salva il modulo aperto · **Esc** chiude il pannello.
 - **Importa** (o trascina un `.eml` / `.ics` nella finestra): mail e inviti di Outlook diventano appuntamenti, task, attese o note.
@@ -73,6 +74,11 @@ Se hai ancora Activity Desk, toglila dall'avvio automatico con `install.ps1 -Uni
 
 Ogni giorno, alla prima accensione, Plancia salva nella cartella dei backup `plancia_AAAA-MM-GG.db` (copia completa) e `plancia_AAAA-MM-GG.json` (export leggibile), più la copia della cartella `allegati`. I backup più vecchi di 30 giorni vengono tolti (configurabile).
 **Consiglio:** in *Impostazioni → Backup* indica una cartella dentro OneDrive (es. `C:\Users\<nome>\OneDrive\Plancia-backup`).
+
+Ogni backup viene **controllato** appena fatto (si apre e si contano i dati): se qualcosa non va, lo vedi in *Oggi*.
+In *Impostazioni → Backup* trovi l'elenco dei backup: **Verifica** ne controlla uno, **Ripristina** riporta tutti i dati a quel giorno (prima salva lo stato attuale come «Prima del ripristino», così puoi tornare indietro; anche gli allegati vengono rimessi a posto).
+
+**Backup cifrati:** in *Impostazioni → Backup → Cifratura* scegli una password; da lì in poi database, export e copie degli allegati nella cartella dei backup si aprono solo con quella password (utile con OneDrive). Su questo PC i backup si fanno da soli; la password serve per ripristinarli su un altro PC: custodiscila, senza non si possono aprire. Serve il componente `cryptography`, che `install.ps1` installa da solo.
 
 Per spostare i dati: *Esporta JSON* sul vecchio PC → *Importa JSON* sul nuovo, e copia la cartella `data/allegati`. In alternativa, a server fermo, copia `data/plancia.db` e `data/allegati`.
 
@@ -86,6 +92,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Stop        # ferma il ser
 powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall   # ferma e toglie l'avvio automatico
 ```
 
+- **Aggiornare dall'app:** *Impostazioni → Versione e aggiornamenti* mostra la versione installata e, se su GitHub ce n'è una nuova, il pulsante **Aggiorna ora** (accanto a *Impostazioni* nel menu compare un pallino). Plancia si ferma, si aggiorna e riparte da sola in circa un minuto; il registro è in `data/aggiornamento.log`.
 - **Aggiornare** all'ultima versione: `powershell -ExecutionPolicy Bypass -File aggiorna.ps1`. Scarica il codice nuovo da GitHub (o fa `git pull` se la cartella è un clone), lo copia sopra quello vecchio senza toccare `data` e `backups` e riavvia. Se hai aggiornato i file a mano, basta rilanciare `install.ps1`: ferma il server in esecuzione e avvia la versione nuova.
 - `install.ps1` mette sul **Desktop** l'icona **Plancia**, che apre l'app nel browser predefinito (anche Firefox); `-Uninstall` la toglie.
 - Con **-Stop** il controllo automatico non lo riaccende finché non riavvii il PC; per riaccenderlo prima usa `install.ps1` o il collegamento *Avvia Plancia* nella cartella.

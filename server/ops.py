@@ -2,7 +2,9 @@
 import csv
 import io
 import json
+import logging
 import re
+import sqlite3
 from datetime import date, datetime, timedelta
 
 from . import crud
@@ -27,7 +29,12 @@ SETTINGS_DEFAULTS = {
     "news_feeds": [],            # feed RSS aggiunti: [{"name", "url"}]
     "last_backup": None,
     "last_backup_error": None,
+    "last_backup_check": None,   # esito del controllo dell'ultimo backup ("ok" o il problema trovato)
+    "backup_encrypted": 0,       # backup cifrati con password
+    "backup_key": "",            # chiave dei backup su questo PC (mai esportata né mostrata)
+    "backup_salt": "",
 }
+SECRET_SETTINGS = ("backup_key", "backup_salt")
 THEMES = ("auto", "chiaro", "scuro", "salvia", "lavanda", "sabbia", "cobalto", "corallo", "smeraldo")
 PUBLIC_SETTINGS = ("backup_dir", "retention_days", "theme", "density", "work_hours", "day_start", "day_end",
                    "notifications", "home_extras", "weather_place", "news_topics", "news_feeds")
@@ -44,7 +51,7 @@ def get_settings(conn):
                 values[key] = json.loads(values[key])
             except ValueError:
                 values[key] = SETTINGS_DEFAULTS[key]
-    for key, cast in (("retention_days", int), ("work_hours", float), ("notifications", int), ("home_extras", int)):
+    for key, cast in (("retention_days", int), ("work_hours", float), ("notifications", int), ("home_extras", int), ("backup_encrypted", int)):
         try:
             values[key] = cast(values[key])
         except (TypeError, ValueError):
@@ -948,6 +955,7 @@ def dashboard(conn, today: date, ctx=LOCAL):
         "minutes_today": day_min, "minutes_week": week_min,
         "timer": running_timer(conn, ctx),
         "last_backup": last, "last_backup_error": settings["last_backup_error"], "backup_stale": stale,
+        "last_backup_check": settings.get("last_backup_check"),
     }
 
 
@@ -1043,6 +1051,14 @@ def search(conn, q, ctx=LOCAL, limit=8):
     out = {}
     if len(q) < 2:
         return out
+    from . import ricerca
+    try:
+        found = ricerca.search(conn, q, ctx, limit)
+    except sqlite3.Error:
+        logging.getLogger("plancia.ricerca").exception("Ricerca a testo pieno non riuscita: uso quella semplice")
+        found = None
+    if found is not None:
+        return found
     pattern = crud.like(q)
     for name, res in R.items():
         if not res.search or name in ("users",):

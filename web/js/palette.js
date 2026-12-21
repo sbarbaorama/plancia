@@ -5,7 +5,7 @@ import {
   openEventEditor, openNoteEditor, openProjectEditor, openTaskEditor, openWaitingEditor, stopTimer, startTimer,
 } from "./editors.js";
 import { openImportPanel } from "./importa.js";
-import { addDays, clear, debounce, fmtDate, h, icon, loadCustomers, showError, store, toast, todayISO, toISO } from "./ui.js";
+import { addDays, clear, debounce, fmtDate, h, icon, loadCustomers, marked, showError, store, toast, todayISO, toISO } from "./ui.js";
 
 const NAV_ITEMS = () => import("./app.js").then((m) => Object.entries(m.SECTIONS).filter(([k]) => k !== "cerca"));
 
@@ -86,7 +86,7 @@ export function openPalette() {
       for (const e of entries) {
         const i = items.length;
         const el = h("div", { class: "palette-item", role: "option", onmousemove: () => select(i), onclick: () => run(i) },
-          h("span", { class: "k" }, e.kind), h("span", { class: "tt" }, e.title, e.sub ? h("span", { class: "sub" }, `  ${e.sub}`) : null),
+          h("span", { class: "k" }, e.kind), h("span", { class: "tt" }, e.label || e.title, e.sub ? h("span", { class: "sub" }, `  ${e.sub}`) : null),
           e.hint ? h("kbd", {}, e.hint) : null);
         items.push({ ...e, el });
         listEl.append(el);
@@ -151,7 +151,12 @@ export function openPalette() {
         const res = await get(`/api/search?q=${encodeURIComponent(q)}&limit=6`);
         for (const [type, rows] of Object.entries(res)) {
           const [kind, open] = KIND[type] || [type, () => {}];
-          for (const x of rows) found.push({ kind, title: titleOf(x) || "(senza titolo)", sub: subOf(x), run: () => open(x) });
+          for (const x of rows) {
+            const title = titleOf(x) || "(senza titolo)";
+            const label = x._hit?.title?.includes("\u0002") ? marked(x._hit.title) : null;
+            const sub = [subOf(x), x._hit?.snippet ? x._hit.snippet.replace(/[\u0002\u0003]/g, "") : ""].filter(Boolean).join(" · ");
+            found.push({ kind, title, label, sub, run: () => open(x) });
+          }
         }
       } catch { /* ricerca non disponibile */ }
       if (found.length) found.push({ kind: "Cerca", title: `Tutti i risultati per «${q}»`, run: () => { location.hash = `#/cerca?q=${encodeURIComponent(q)}`; } });

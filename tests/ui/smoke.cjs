@@ -461,6 +461,48 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     assert(sess.mode === "personale" && !("needs_setup" in sess), JSON.stringify(sess));
   });
 
+  await check("Impostazioni: versione, backup verificato e ripristinato, cifratura", async () => {
+    await go("#/impostazioni");
+    await page.waitForSelector('text=È disponibile un aggiornamento', { timeout: 10000 });
+    assert(await page.$('nav a[data-section="impostazioni"].has-update'), "manca il pallino dell'aggiornamento nel menu");
+    const keep = await api("POST", "/api/tasks", { title: "Prima del backup" });
+    await click('button:has-text("Fai un backup adesso")');
+    await page.waitForSelector(".backup-list .item", { timeout: 10000 });
+    await click('.backup-list .item >> nth=0 >> button:has-text("Verifica")');
+    await page.waitForSelector('.backup-list :text("integro")', { timeout: 10000 });
+    const lost = await api("POST", "/api/tasks", { title: "Dopo il backup" });
+    await click('.backup-list .item >> nth=0 >> button:has-text("Ripristina")');
+    await click('dialog[open] button:has-text("Ripristina")');
+    await page.waitForTimeout(2500); await page.waitForSelector("main", { timeout: 10000 });
+    const tasks = await api("GET", "/api/tasks");
+    assert(tasks.some((t) => t.id === keep.id) && !tasks.some((t) => t.id === lost.id), "il ripristino non ha riportato i dati al backup");
+    const names = (await api("GET", "/api/backups")).map((b) => b.name);
+    assert(names.some((n) => n.includes("prima-del-ripristino")), "manca la copia di sicurezza prima del ripristino");
+    const st = await api("GET", "/api/settings");
+    if (st.encryption_available) {
+      await go("#/impostazioni");
+      await click('button:has-text("Cifra i backup con una password")');
+      await page.fill('dialog[open] input[aria-label="Password"]', "una-password-lunga");
+      await page.fill('dialog[open] input[aria-label="Ripeti la password"]', "una-password-lunga");
+      await click('dialog[open] button:has-text("Cifra i backup")');
+      await click('dialog[open] button:has-text("Togli quelli in chiaro")');
+      await page.waitForTimeout(800);
+      const after = await api("GET", "/api/backups");
+      assert(after.length && after.every((b) => b.encrypted), JSON.stringify(after.map((b) => b.name)));
+      const s2 = await api("GET", "/api/settings");
+      assert(s2.backup_encrypted && !("backup_key" in s2), "la chiave dei backup esce dalle impostazioni");
+    }
+  });
+
+  await check("Cerca: parole in qualsiasi ordine, evidenziate, filtro per tipo", async () => {
+    await api("POST", "/api/tasks", { title: "Sostituire nastro libreria", notes: "<p>chiedere a <b>Mario</b> il codice</p>" });
+    await page.goto(`${BASE}/#/cerca?q=${encodeURIComponent("mario nastro")}`);
+    await page.waitForSelector(".search-results mark", { timeout: 10000 });
+    const marks = await page.$$eval(".search-results mark", (els) => els.map((e) => e.textContent.toLowerCase()));
+    assert(marks.includes("nastro") && marks.includes("mario"), JSON.stringify(marks));
+    assert(!(await page.textContent("main")).includes("\u0002"), "restano i marcatori nel testo");
+  });
+
   await check("nessun errore JavaScript", async () => { assert(!errors.length, errors.join(" | ")); });
   await browser.close();
   console.log(JSON.stringify(results));
