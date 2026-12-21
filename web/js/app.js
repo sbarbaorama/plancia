@@ -254,15 +254,28 @@ function loginScreen(session) {
 
 function serverDown() {
   if (document.getElementById("server-wait")) return;
+  const started = Date.now();
+  const hint = h("p", { class: "small muted" }, "");
   const box = h("div", { id: "server-wait", class: "palette-wrap", style: { alignItems: "center", paddingTop: 0 } },
-    h("div", { class: "card card-pad", style: { maxWidth: "420px" } }, h("h2", {}, "Il server non risponde"),
-      h("p", { class: "muted" }, "Plancia si collega al suo server. Subito dopo l'accensione del PC può servire un minuto. Riprovo da solo…")));
+    h("div", { class: "card card-pad", style: { maxWidth: "460px" } }, h("h2", {}, "Il server non risponde"),
+      h("p", { class: "muted" }, "Plancia si collega al suo piccolo server su questo PC. Subito dopo l'accensione può servire un minuto; "
+        + "se si è fermato, Windows lo riavvia da solo entro 5 minuti. Riprovo da solo…"),
+      hint));
   document.body.append(box);
   const poll = setInterval(async () => {
     try {
       const r = await fetch("/api/session", { cache: "no-store" });
-      if (r.ok) { clearInterval(poll); box.remove(); refresh(); refreshCounts(); }
+      if (r.ok) {
+        clearInterval(poll);
+        // se l'app non era ancora partita (server spento all'apertura) la si ricarica
+        if (!document.getElementById("app")) { location.reload(); return; }
+        box.remove(); refresh(); refreshCounts();
+      }
     } catch { /* ancora giù */ }
+    if (Date.now() - started > 6 * 60 * 1000) {
+      hint.textContent = "Non riparte? Avvialo subito con il collegamento «Avvia Plancia» nella cartella di Plancia, "
+        + "oppure: powershell -ExecutionPolicy Bypass -File install.ps1. Se lo avevi fermato con -Stop resta spento fino al riavvio del PC.";
+    }
   }, 3000);
 }
 

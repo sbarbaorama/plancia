@@ -79,13 +79,19 @@ Ogni giorno, alla prima accensione, Plancia salva nella cartella dei backup `pla
 
 Per spostare i dati: *Esporta JSON* sul vecchio PC → *Importa JSON* sul nuovo, e copia la cartella `data/allegati`. In alternativa, a server fermo, copia `data/plancia.db` e `data/allegati`.
 
-## Fermare, riavviare, disinstallare
+## Avvio automatico, fermare, riavviare, disinstallare
+
+`install.ps1` crea un'**attività pianificata di Windows** chiamata *Plancia*: il server parte quando entri in Windows e viene ricontrollato ogni 5 minuti, così se si ferma (errore, chiusura per sbaglio) riparte da solo. Non servono diritti di amministratore; se l'attività non si può creare (alcuni PC aziendali lo impediscono) si usa il collegamento nella cartella *Esecuzione automatica*, come prima, ma senza il controllo ogni 5 minuti.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1 -Stop        # ferma il server
-powershell -ExecutionPolicy Bypass -File install.ps1              # riavvia (e reinstalla l'avvio automatico)
+powershell -ExecutionPolicy Bypass -File install.ps1              # installa, riavvia (anche dopo un aggiornamento) e apre il browser
+powershell -ExecutionPolicy Bypass -File install.ps1 -Stop        # ferma il server fino al prossimo riavvio del PC
 powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall   # ferma e toglie l'avvio automatico
 ```
+
+- Dopo un **aggiornamento** basta rilanciare `install.ps1`: ferma il server in esecuzione e avvia la versione nuova.
+- Con **-Stop** il controllo automatico non lo riaccende finché non riavvii il PC; per riaccenderlo prima usa `install.ps1` o il collegamento *Avvia Plancia* nella cartella.
+- L'attività si vede in *Utilità di pianificazione* → *Libreria Utilità di pianificazione* → *Plancia*.
 
 Il log del server è in `data/server.log`. I dati e i backup non vengono mai cancellati dagli script.
 
