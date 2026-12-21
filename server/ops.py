@@ -2,7 +2,9 @@
 import csv
 import io
 import json
+import logging
 import re
+import sqlite3
 from datetime import date, datetime, timedelta
 
 from . import crud
@@ -1049,6 +1051,14 @@ def search(conn, q, ctx=LOCAL, limit=8):
     out = {}
     if len(q) < 2:
         return out
+    from . import ricerca
+    try:
+        found = ricerca.search(conn, q, ctx, limit)
+    except sqlite3.Error:
+        logging.getLogger("plancia.ricerca").exception("Ricerca a testo pieno non riuscita: uso quella semplice")
+        found = None
+    if found is not None:
+        return found
     pattern = crud.like(q)
     for name, res in R.items():
         if not res.search or name in ("users",):

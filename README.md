@@ -64,6 +64,7 @@ Se hai ancora Activity Desk, toglila dall'avvio automatico con `install.ps1 -Uni
 ### Comandi rapidi
 
 - **Ctrl K** (o `/`) apre la palette: cerca in tutto, vai a una sezione, crea qualunque cosa.
+- **Ricerca:** trova le schede che contengono tutte le parole scritte, in qualsiasi ordine e anche solo l'inizio (`nastr` trova *nastro*), senza badare ad accenti e maiuscole; conta anche il cliente (`cvm backup`). I risultati sono in ordine di pertinenza (le cose chiuse in fondo), con le parole evidenziate e un estratto del testo; nella pagina *Cerca* puoi filtrare per tipo.
   Scrivendo `task @CVM verificare backup ven` si crea subito un task per il cliente CVM con scadenza venerdì (accetta `oggi`, `domani`, i giorni della settimana e `gg/mm`; `!` = priorità alta). `nota …` salva nell'Inbox.
 - **N** nuovo task · **Ctrl Invio** salva il modulo aperto · **Esc** chiude il pannello.
 - **Importa** (o trascina un `.eml` / `.ics` nella finestra): mail e inviti di Outlook diventano appuntamenti, task, attese o note.

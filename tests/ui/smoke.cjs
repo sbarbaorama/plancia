@@ -494,6 +494,15 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     }
   });
 
+  await check("Cerca: parole in qualsiasi ordine, evidenziate, filtro per tipo", async () => {
+    await api("POST", "/api/tasks", { title: "Sostituire nastro libreria", notes: "<p>chiedere a <b>Mario</b> il codice</p>" });
+    await page.goto(`${BASE}/#/cerca?q=${encodeURIComponent("mario nastro")}`);
+    await page.waitForSelector(".search-results mark", { timeout: 10000 });
+    const marks = await page.$$eval(".search-results mark", (els) => els.map((e) => e.textContent.toLowerCase()));
+    assert(marks.includes("nastro") && marks.includes("mario"), JSON.stringify(marks));
+    assert(!(await page.textContent("main")).includes("\u0002"), "restano i marcatori nel testo");
+  });
+
   await check("nessun errore JavaScript", async () => { assert(!errors.length, errors.join(" | ")); });
   await browser.close();
   console.log(JSON.stringify(results));
