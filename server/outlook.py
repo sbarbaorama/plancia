@@ -268,6 +268,32 @@ def run_export(out: Path, days_back=14, days_ahead=90, force=False, timeout=180)
         raise ValidationError("Outlook non ha restituito il calendario")
 
 
+def explain(err, diag=None) -> str:
+    """Messaggio comprensibile per gli errori di Outlook (soprattutto COM 0x80080005)."""
+    err = str(err or "errore sconosciuto")
+    diag = diag if isinstance(diag, dict) else {}
+    if "80080005" in err or "CO_E_SERVER_EXEC_FAILURE" in err or "80010001" in err:
+        me = diag.get("user") or "?"
+        owners = [o.get("owner") for o in diag.get("outlook") or [] if isinstance(o, dict) and o.get("owner")]
+        sessions = {o.get("session") for o in diag.get("outlook") or [] if isinstance(o, dict)}
+        if owners and all(_fold(o) != _fold(me) for o in owners):
+            return (f"Outlook non risponde a Plancia perché girano con utenti diversi: Plancia come «{me}», Outlook come «{owners[0]}». "
+                    "Probabilmente install.ps1 è stato lanciato da un PowerShell «come amministratore» con un altro account. "
+                    "Rilancialo da un PowerShell normale (vedi README, «Calendario di Outlook: errore 80080005»).")
+        if diag.get("elevated"):
+            return ("Outlook non risponde a Plancia perché Plancia gira «come amministratore» e Outlook no. "
+                    "Riavvia Plancia normalmente: esci da Windows e rientra (o riavvia il PC), oppure rilancia install.ps1 da un PowerShell normale.")
+        if diag.get("session") is not None and sessions and diag.get("session") not in sessions:
+            return ("Outlook non risponde a Plancia perché girano in sessioni di Windows diverse. "
+                    "Esci da Windows e rientra (o riavvia il PC): Plancia ripartirà nella tua sessione.")
+        return ("Outlook non risponde a Plancia (errore 80080005). Di solito succede quando Outlook e Plancia girano con utenti o permessi "
+                "diversi, oppure quando Outlook è bloccato su una finestra (es. scelta del profilo). Chiudi e riapri Outlook e riprova; "
+                "se resta, rilancia install.ps1 da un PowerShell normale (non «come amministratore»).")
+    if "8004010f" in err.lower() or "profil" in err.lower():
+        return f"Outlook: profilo di posta non disponibile ({err})"
+    return f"Outlook: {err}"
+
+
 def sync(conn, data_dir: Path, force=False, runner=None, today=None) -> dict:
     """Legge il calendario da Outlook e lo importa. force: apre Outlook anche se è chiuso."""
     if not _lock.acquire(blocking=False):
@@ -282,7 +308,9 @@ def sync(conn, data_dir: Path, force=False, runner=None, today=None) -> dict:
         if not payload.get("ok"):
             err = payload.get("error") or "errore sconosciuto"
             closed = err == "outlook_chiuso"
-            msg = "Outlook è chiuso: il calendario si aggiorna quando lo apri" if closed else f"Outlook: {err}"
+            msg = "Outlook è chiuso: il calendario si aggiorna quando lo apri" if closed else explain(err, payload.get("diag"))
+            if not closed:
+                log.warning("Calendario di Outlook: %s | diagnosi: %s", err, payload.get("diag"))
             ops.put_settings(conn, {"outlook_last_error": msg}, internal=True)
             return {"ok": False, "closed": closed, "error": msg}
         stats = import_payload(conn, payload, today)

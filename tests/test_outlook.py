@@ -88,5 +88,19 @@ class OutlookTest(unittest.TestCase):
         self.assertEqual((s["outlook_count"], s["outlook_last_error"]), (6, None))
 
 
+    def test_spiegazione_errore_com(self):
+        err = "Recupero della class factory COM ... 80080005 Esecuzione del server non riuscito"
+        m = outlook.explain(err, {"user": "DITTA\\admin.rossi", "elevated": True, "session": 1,
+                                  "outlook": [{"session": 1, "owner": "DITTA\\rossi"}]})
+        self.assertIn("utenti diversi", m)
+        self.assertIn("admin.rossi", m)
+        m = outlook.explain(err, {"user": "DITTA\\rossi", "elevated": True, "session": 1, "outlook": [{"session": 1, "owner": "ditta\\ROSSI"}]})
+        self.assertIn("come amministratore", m)
+        m = outlook.explain(err, {"user": "DITTA\\rossi", "elevated": False, "session": 0, "outlook": [{"session": 1, "owner": ""}]})
+        self.assertIn("sessioni", m)
+        self.assertIn("80080005", outlook.explain(err, None))
+        r = outlook.sync(self.conn, self.tmp, runner=lambda *a: {"ok": False, "error": err, "diag": {"elevated": True}, "items": []})
+        self.assertIn("amministratore", r["error"])
+
 if __name__ == "__main__":
     unittest.main()
