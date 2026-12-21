@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 import unicodedata
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -249,23 +250,131 @@ def set_ignored(conn, event_id, ignored=True):
 
 
 # ---------------------------------------------------------------- lettura da Outlook (Windows)
-def run_export(out: Path, days_back=14, days_ahead=90, force=False, timeout=180) -> dict:
-    """Lancia outlook.ps1 senza finestre e legge il file che scrive."""
-    if os.name != "nt":
-        raise ValidationError("Il calendario di Outlook classico si legge solo su Windows")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
-           "-Out", str(out), "-DaysBack", str(int(days_back)), "-DaysAhead", str(int(days_ahead))]
-    if force:
-        cmd.append("-Forza")
+# Il server di Plancia parte dall'Utilità di pianificazione: da lì Windows spesso non lascia aprire Outlook
+# (errore COM 0x80080005). Il calendario lo legge quindi un «lettore» (outlook.ps1 -Ciclo) che parte con il
+# desktop dalla cartella Esecuzione automatica, nello stesso contesto di Outlook; Plancia importa il file che scrive.
+READER_VBS = "Plancia Outlook.vbs"
+OUT_NAME = "outlook_calendario.json"
+_state = {"mtime": None, "started_at": 0.0}
+
+
+def _paths(data_dir):
+    d = Path(data_dir)
+    return {"out": d / OUT_NAME, "beat": d / "outlook_lettore.json", "request": d / "outlook_richiesta",
+            "stop": d / "outlook_stop", "config": d / "outlook_config.json"}
+
+
+def startup_dir():
+    appdata = os.environ.get("APPDATA")
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" if appdata else None
+
+
+def reader_vbs(data_dir) -> str:
+    out = _paths(data_dir)["out"]
+    cmd = (f'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden '
+           f'-File ""{SCRIPT}"" -Ciclo -Out ""{out}""')
+    return ("' Plancia: lettore del calendario di Outlook. Parte con Windows; lo crea e lo toglie Plancia\r\n"
+            "' (Impostazioni > Calendario di Outlook). Legge soltanto, non modifica niente in Outlook.\r\n"
+            'Set sh = CreateObject("WScript.Shell")\r\n'
+            f'sh.Run "{cmd}", 0, False\r\n')
+
+
+def reader_status(data_dir, now=None) -> dict:
+    beat = _paths(data_dir)["beat"]
     try:
-        subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired:
-        raise ValidationError("Outlook non ha risposto in tempo (è bloccato su una finestra?)")
+        info = json.loads(beat.read_text(encoding="utf-8-sig"))
+        at = datetime.fromisoformat(info["at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"alive": False}
+    age = ((now or datetime.now()) - at).total_seconds()
+    return {"alive": age < 90, "pid": info.get("pid"), "last_ok": info.get("last_ok"), "age": round(age)}
+
+
+def write_config(data_dir, settings):
+    p = _paths(data_dir)["config"]
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"days_back": 14, "days_ahead": int(settings.get("outlook_days_ahead") or 90), "minutes": 15}), encoding="utf-8")
+
+
+def install_reader(data_dir, settings, launch=None) -> bool:
+    """Mette il lettore nell'avvio automatico e lo fa partire (attraverso il desktop). False se non si può."""
+    write_config(data_dir, settings)
+    folder = startup_dir()
+    if os.name != "nt" or folder is None:
+        return start_reader(data_dir, launch) if launch else False
+    folder.mkdir(parents=True, exist_ok=True)
+    vbs = folder / READER_VBS
+    content = reader_vbs(data_dir)
     try:
-        return json.loads(out.read_text(encoding="utf-8-sig"))
+        if not vbs.exists() or vbs.read_text(encoding="mbcs", errors="replace") != content:
+            vbs.write_text(content, encoding="mbcs", errors="replace", newline="")
+    except OSError as e:
+        log.warning("Lettore di Outlook non installato: %s", e)
+        return False
+    return start_reader(data_dir, launch)
+
+
+def start_reader(data_dir, launch=None) -> bool:
+    """Avvia il lettore se non è già attivo. Lo si chiede a explorer.exe: così parte come il desktop, non come il server."""
+    if reader_status(data_dir)["alive"]:
+        return True
+    folder = startup_dir()
+    vbs = folder / READER_VBS if folder else None
+    if launch is None and (os.name != "nt" or not vbs or not vbs.exists()):
+        return False
+    now = time.monotonic()
+    if now - _state["started_at"] < 60:  # appena chiesto: aspetta che parta
+        return True
+    _state["started_at"] = now
+    stop = _paths(data_dir)["stop"]
+    if stop.exists():
+        stop.unlink(missing_ok=True)
+    try:
+        (launch or (lambda: subprocess.Popen(["explorer.exe", str(vbs)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))))()
+        log.info("Lettore del calendario di Outlook avviato")
+        return True
+    except OSError as e:
+        log.warning("Lettore di Outlook non avviato: %s", e)
+        return False
+
+
+def remove_reader(data_dir):
+    """Ferma il lettore e lo toglie dall'avvio automatico (calendario disattivato)."""
+    p = _paths(data_dir)
+    try:
+        p["stop"].parent.mkdir(parents=True, exist_ok=True)
+        p["stop"].write_text("stop", encoding="utf-8")
+    except OSError:
+        pass
+    folder = startup_dir()
+    if folder and (folder / READER_VBS).exists():
+        (folder / READER_VBS).unlink(missing_ok=True)
+
+
+def import_file(conn, data_dir, today=None, only_if_new=True):
+    """Importa il file del lettore se è cambiato. None se non c'è niente di nuovo."""
+    out = _paths(data_dir)["out"]
+    try:
+        mtime = out.stat().st_mtime
+    except OSError:
+        return None
+    if only_if_new and _state["mtime"] == mtime:
+        return None
+    try:
+        payload = json.loads(out.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        raise ValidationError("Outlook non ha restituito il calendario")
+        return None
+    _state["mtime"] = mtime
+    if not payload.get("ok"):
+        err = payload.get("error") or "errore sconosciuto"
+        msg = explain(err, payload.get("diag"))
+        log.warning("Calendario di Outlook: %s | diagnosi: %s", err, payload.get("diag"))
+        ops.put_settings(conn, {"outlook_last_error": msg}, internal=True)
+        return {"ok": False, "error": msg}
+    stats = import_payload(conn, payload, today)
+    ops.put_settings(conn, {"outlook_last_sync": now_iso(), "outlook_last_error": None, "outlook_count": stats["events"]}, internal=True)
+    log.info("Calendario di Outlook: %s", stats)
+    return {"ok": True, **stats}
 
 
 def explain(err, diag=None) -> str:
@@ -286,54 +395,77 @@ def explain(err, diag=None) -> str:
         if diag.get("session") is not None and sessions and diag.get("session") not in sessions:
             return ("Outlook non risponde a Plancia perché girano in sessioni di Windows diverse. "
                     "Esci da Windows e rientra (o riavvia il PC): Plancia ripartirà nella tua sessione.")
-        return ("Outlook non risponde a Plancia (errore 80080005). Di solito succede quando Outlook e Plancia girano con utenti o permessi "
-                "diversi, oppure quando Outlook è bloccato su una finestra (es. scelta del profilo). Chiudi e riapri Outlook e riprova; "
-                "se resta, rilancia install.ps1 da un PowerShell normale (non «come amministratore»).")
+        if not diag.get("reader"):
+            return ("Outlook non risponde a Plancia (errore 80080005): Windows non lascia aprire Outlook dal server di Plancia. "
+                    "Plancia ora lo legge con il «lettore» che parte con il desktop: premi di nuovo «Aggiorna adesso»; "
+                    "se resta, esci da Windows e rientra.")
+        return ("Outlook non risponde al lettore del calendario (errore 80080005). Di solito Outlook classico è bloccato su una finestra "
+                "(es. scelta del profilo o accesso all'account) oppure girano con utenti o permessi diversi. Apri Outlook classico una volta, "
+                "chiudi eventuali finestre e riprova; se resta, esci da Windows e rientra.")
     if "8004010f" in err.lower() or "profil" in err.lower():
         return f"Outlook: profilo di posta non disponibile ({err})"
     return f"Outlook: {err}"
 
 
-def sync(conn, data_dir: Path, force=False, runner=None, today=None) -> dict:
-    """Legge il calendario da Outlook e lo importa. force: apre Outlook anche se è chiuso."""
+
+def sync(conn, data_dir: Path, force=False, runner=None, today=None, wait_s=75, launch=None) -> dict:
+    """«Aggiorna adesso»: chiede al lettore una lettura subito, la aspetta e la importa.
+    runner: lettura diretta (per le prove)."""
     if not _lock.acquire(blocking=False):
         return {"ok": False, "busy": True, "error": "Lettura del calendario già in corso"}
     try:
-        s = ops.get_settings(conn)
-        try:
-            payload = (runner or run_export)(Path(data_dir) / "outlook_calendario.json", 14, s["outlook_days_ahead"], force)
-        except ValidationError as e:
-            ops.put_settings(conn, {"outlook_last_error": str(e)}, internal=True)
-            raise
-        if not payload.get("ok"):
-            err = payload.get("error") or "errore sconosciuto"
-            closed = err == "outlook_chiuso"
-            msg = "Outlook è chiuso: il calendario si aggiorna quando lo apri" if closed else explain(err, payload.get("diag"))
-            if not closed:
-                log.warning("Calendario di Outlook: %s | diagnosi: %s", err, payload.get("diag"))
+        if runner is not None:
+            s = ops.get_settings(conn)
+            payload = runner(_paths(data_dir)["out"], 14, s["outlook_days_ahead"], force)
+            if not payload.get("ok"):
+                msg = explain(payload.get("error"), payload.get("diag"))
+                ops.put_settings(conn, {"outlook_last_error": msg}, internal=True)
+                return {"ok": False, "error": msg}
+            stats = import_payload(conn, payload, today)
+            ops.put_settings(conn, {"outlook_last_sync": now_iso(), "outlook_last_error": None, "outlook_count": stats["events"]}, internal=True)
+            return {"ok": True, **stats}
+        if os.name != "nt" and launch is None:
+            raise ValidationError("Il calendario di Outlook classico si legge solo su Windows")
+        p = _paths(data_dir)
+        write_config(data_dir, ops.get_settings(conn))
+        before = p["out"].stat().st_mtime if p["out"].exists() else 0
+        p["request"].write_text("1", encoding="utf-8")
+        if not install_reader(data_dir, ops.get_settings(conn), launch) and launch is None:
+            raise ValidationError("Non riesco ad avviare il lettore del calendario: esci da Windows e rientra, poi riprova")
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            if p["out"].exists() and p["out"].stat().st_mtime > before and not p["request"].exists():
+                break
+            time.sleep(0.5)
+        else:
+            msg = ("Il lettore del calendario non ha risposto. Se è la prima volta, Outlook classico si sta aprendo in background: "
+                   "riprova tra un minuto. Se resta, esci da Windows e rientra.")
             ops.put_settings(conn, {"outlook_last_error": msg}, internal=True)
-            return {"ok": False, "closed": closed, "error": msg}
-        stats = import_payload(conn, payload, today)
-        ops.put_settings(conn, {"outlook_last_sync": now_iso(), "outlook_last_error": None, "outlook_count": stats["events"]}, internal=True)
-        log.info("Calendario di Outlook: %s", stats)
-        return {"ok": True, **stats}
+            return {"ok": False, "error": msg}
+        r = import_file(conn, data_dir, today, only_if_new=False)
+        return r or {"ok": False, "error": "Il lettore non ha scritto il calendario"}
     finally:
         _lock.release()
 
 
-def start_thread(db_path, connect, interval_s=900, first_delay_s=60):
-    """Ogni 15 minuti, se attivato in Impostazioni, rilegge il calendario (senza aprire Outlook se è chiuso)."""
+def start_thread(db_path, connect, interval_s=60, first_delay_s=20):
+    """Ogni minuto: se il calendario di Outlook è attivo, tiene vivo il lettore e importa il file quando cambia."""
     stop = threading.Event()
 
     def loop():
         if stop.wait(first_delay_s):
             return
+        data_dir = Path(db_path).parent
         while True:
             try:
                 conn = connect(db_path)
                 try:
-                    if ops.get_settings(conn)["outlook_enabled"]:
-                        sync(conn, Path(db_path).parent)
+                    s = ops.get_settings(conn)
+                    if s["outlook_enabled"] and os.name == "nt":
+                        if not reader_status(data_dir)["alive"]:
+                            install_reader(data_dir, s)
+                        if not _lock.locked():
+                            import_file(conn, data_dir)
                 finally:
                     conn.close()
             except ValidationError as e:

@@ -160,6 +160,7 @@ def r_settings(h, conn, q, ctx):
         s.pop(k, None)
     s["encryption_available"] = backup.cifratura.available()
     s["outlook_available"] = os.name == "nt"
+    s["outlook_reader"] = outlook.reader_status(h.cfg.db_path.parent)
     return s
 
 
@@ -180,7 +181,15 @@ def r_home_reset(h, conn, q, ctx):
 
 @route("PUT", r"/api/settings", admin=True)
 def r_settings_put(h, conn, q, ctx):
-    ops.put_settings(conn, h.body())
+    body = h.body()
+    ops.put_settings(conn, body)
+    if os.name == "nt" and isinstance(body, dict) and ("outlook_enabled" in body or "outlook_days_ahead" in body):
+        # calendario di Outlook: il lettore parte con il desktop (avvio automatico) e si ferma quando lo si disattiva
+        s = ops.get_settings(conn)
+        if str(s.get("outlook_enabled")) in ("1", "True"):
+            outlook.install_reader(h.cfg.db_path.parent, s)
+        else:
+            outlook.remove_reader(h.cfg.db_path.parent)
     return r_settings(h, conn, q, ctx)
 
 
@@ -343,7 +352,7 @@ def r_outlook_events(h, conn, q, ctx):
 
 @route("POST", r"/api/outlook/sync")
 def r_outlook_sync(h, conn, q, ctx):
-    return outlook.sync(conn, h.cfg.db_path.parent, force=True)
+    return outlook.sync(conn, h.cfg.db_path.parent)
 
 
 @route("POST", r"/api/outlook/import")
