@@ -76,6 +76,7 @@ export function outlookCard(s, reload) {
   const status = h("div", { class: "small stack", style: { gap: "4px" } });
   const draw = (st) => clear(status,
     st.outlook_last_sync ? h("div", {}, `Ultima lettura: ${fmtDateTime(st.outlook_last_sync.slice(0, 16))} · ${st.outlook_count} appuntamenti`) : h("div", { class: "muted" }, "Mai letto finora."),
+    st.outlook_reader ? h("div", { class: "muted" }, st.outlook_reader.alive ? "Lettore del calendario: attivo" : "Lettore del calendario: non attivo (parte con «Aggiorna adesso» o al prossimo accesso a Windows)") : null,
     st.outlook_last_error ? h("div", { style: { color: "var(--warn-ink)" } }, st.outlook_last_error) : null);
   draw(s);
   const save = async (data) => {
@@ -83,6 +84,7 @@ export function outlookCard(s, reload) {
   };
   const syncNow = async (btn) => {
     btn.disabled = true;
+    toast("Lettura del calendario in corso… la prima volta può servire un minuto", "info", 6000);
     try {
       const r = await post("/api/outlook/sync");
       if (r.ok) {
@@ -102,7 +104,7 @@ export function outlookCard(s, reload) {
     h("p", { class: "hint", style: { marginTop: 0 } }, "Gli appuntamenti di Outlook classico compaiono nel Calendario e in Oggi (in sola lettura). "
       + "Gli appuntamenti riconosciuti da un modello di consulenza (Consulenze → Modelli → «Riconosci in Outlook») diventano consulenze "
       + "con le informazioni del modello; se li sposti in Outlook la consulenza li segue."),
-    !s.outlook_available ? h("p", { class: "hint" }, "Funziona solo su Windows con Outlook classico.") : null,
+    !s.outlook_available ? h("p", { class: "hint" }, "Funziona solo su Windows con Outlook classico installato (anche se di solito usi il nuovo Outlook).") : null,
     h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!s.outlook_enabled, onchange: (e) => save({ outlook_enabled: e.target.checked }) }),
       "Mostra il calendario di Outlook in Plancia"),
     s.outlook_enabled ? [
@@ -112,7 +114,8 @@ export function outlookCard(s, reload) {
         h("span", { class: "spacer" }),
         h("button", { class: "btn btn-sm", type: "button", onclick: (e) => syncNow(e.currentTarget) }, icon("refresh"), "Aggiorna adesso")),
       status,
-      h("p", { class: "hint" }, "Plancia legge il calendario ogni 15 minuti quando Outlook è aperto (non lo apre da sola); «Aggiorna adesso» lo apre se serve. "
+      h("p", { class: "hint" }, "Il calendario lo legge un piccolo «lettore» che parte con Windows (avvio automatico) e tiene aperto Outlook classico in background, "
+        + "anche se usi il nuovo Outlook: legge ogni 15 minuti, oppure subito con «Aggiorna adesso». Disattivando la funzione il lettore si ferma. "
         + "Le consulenze nascono solo dagli appuntamenti da oggi in avanti, dal giorno in cui hai attivato questa funzione."),
     ] : null));
 }

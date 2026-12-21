@@ -78,10 +78,10 @@ class OutlookTest(unittest.TestCase):
         self.assertEqual(self.imp()["created"], 0)
         self.assertIsNone(self.conn.execute("SELECT id FROM consultations WHERE outlook_key = ?", (key,)).fetchone())
 
-    def test_sync_con_outlook_chiuso_e_aperto(self):
-        r = outlook.sync(self.conn, self.tmp, runner=lambda *a: {"ok": False, "error": "outlook_chiuso", "items": []})
-        self.assertTrue(r["closed"])
-        self.assertIn("chiuso", ops.get_settings(self.conn)["outlook_last_error"])
+    def test_sync_errore_poi_riuscito(self):
+        r = outlook.sync(self.conn, self.tmp, runner=lambda *a: {"ok": False, "error": "profilo non trovato", "items": []})
+        self.assertFalse(r["ok"])
+        self.assertIn("profilo", ops.get_settings(self.conn)["outlook_last_error"])
         r = outlook.sync(self.conn, self.tmp, runner=lambda *a: payload(self.items), today=TODAY)
         self.assertTrue(r["ok"])
         s = ops.get_settings(self.conn)
@@ -101,6 +101,62 @@ class OutlookTest(unittest.TestCase):
         self.assertIn("80080005", outlook.explain(err, None))
         r = outlook.sync(self.conn, self.tmp, runner=lambda *a: {"ok": False, "error": err, "diag": {"elevated": True}, "items": []})
         self.assertIn("amministratore", r["error"])
+
+    def test_lettore_aggiorna_adesso(self):
+        """«Aggiorna adesso» chiede una lettura al lettore (che gira sul desktop) e importa il file che scrive."""
+        import json, threading, time
+        from datetime import datetime, timedelta
+        p = outlook._paths(self.tmp)
+        launched = []
+
+        def fake_reader():
+            launched.append(1)
+            def run():
+                for _ in range(100):
+                    if p["request"].exists():
+                        time.sleep(0.05)
+                        p["out"].write_text(json.dumps(payload(self.items)), encoding="utf-8")
+                        p["request"].unlink()
+                        return
+                    time.sleep(0.02)
+            threading.Thread(target=run, daemon=True).start()
+
+        outlook._state["started_at"] = -1e9
+        r = outlook.sync(self.conn, self.tmp, today=TODAY, wait_s=5, launch=fake_reader)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(launched, [1])
+        self.assertEqual(ops.get_settings(self.conn)["outlook_count"], 6)
+        cfg = json.loads(p["config"].read_text(encoding="utf-8"))
+        self.assertEqual(cfg["days_ahead"], 90)
+        # file invariato: niente da importare; errore del lettore: messaggio spiegato
+        self.assertIsNone(outlook.import_file(self.conn, self.tmp, TODAY))
+        p["out"].write_text(json.dumps({"ok": False, "error": "0x80080005", "diag": {"reader": True}}), encoding="utf-8")
+        import os
+        st = p["out"].stat()
+        os.utime(p["out"], (st.st_atime, st.st_mtime + 5))
+        r = outlook.import_file(self.conn, self.tmp, TODAY)
+        self.assertFalse(r["ok"])
+        self.assertIn("lettore", ops.get_settings(self.conn)["outlook_last_error"])
+        # battito del lettore
+        self.assertFalse(outlook.reader_status(self.tmp)["alive"])
+        p["beat"].write_text(json.dumps({"pid": 7, "at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
+        self.assertTrue(outlook.reader_status(self.tmp)["alive"])
+        old = (datetime.now() - timedelta(minutes=5)).isoformat(timespec="seconds")
+        p["beat"].write_text(json.dumps({"pid": 7, "at": old}), encoding="utf-8")
+        self.assertFalse(outlook.reader_status(self.tmp)["alive"])
+
+    def test_lettore_che_non_risponde(self):
+        outlook._state["started_at"] = -1e9
+        r = outlook.sync(self.conn, self.tmp, wait_s=0.5, launch=lambda: None)
+        self.assertFalse(r["ok"])
+        self.assertIn("non ha risposto", r["error"])
+
+    def test_script_del_lettore(self):
+        vbs = outlook.reader_vbs(Path("C:/plancia/data"))
+        self.assertIn("-Ciclo", vbs)
+        self.assertIn("outlook_calendario.json", vbs)
+        self.assertIn("\r\n", vbs)
+        self.assertIn(", 0, False", vbs)
 
 if __name__ == "__main__":
     unittest.main()

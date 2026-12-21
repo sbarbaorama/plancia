@@ -60,6 +60,13 @@ if ($Uninstall) {
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
         Write-Host "Attivita' pianificata '$TaskName' rimossa."
     }
+    # lettore del calendario di Outlook (se attivato): si ferma e si toglie dall'avvio automatico
+    $olVbs = Join-Path ([Environment]::GetFolderPath('Startup')) 'Plancia Outlook.vbs'
+    if (Test-Path $olVbs) {
+        Set-Content -Path (Join-Path $DataDir 'outlook_stop') -Value 'stop'
+        Remove-Item $olVbs -Force
+        Write-Host "Rimosso: $olVbs"
+    }
     foreach ($link in @($StartupLink, $LocalLink, $DesktopLink)) {
         if (Test-Path $link) { Remove-Item $link -Force; Write-Host "Rimosso: $link" }
     }
