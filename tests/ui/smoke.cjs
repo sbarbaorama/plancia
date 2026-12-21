@@ -542,6 +542,38 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     assert(all.some((x) => x.date_start === `${y + 1}-02-02` && x.template_id), JSON.stringify(all.map((x) => x.date_start)));
   });
 
+  await check("Outlook: appuntamenti nel Calendario e in Oggi, consulenza dal modello", async () => {
+    await api("PUT", "/api/settings", { outlook_enabled: true });
+    const marco = await api("POST", "/api/contacts", { name: "Marco Gialli", is_consultant: true });
+    await api("POST", "/api/consultation_templates", { name: "Marco infrastruttura", consultant_id: marco.id, location: "Sala server",
+      activities: ["Aggiornamenti"], outlook_match: "Consulenza Marco" });
+    const t = new Date(); const pad = (n) => String(n).padStart(2, "0");
+    const oggi = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+    const r = await api("POST", "/api/outlook/import", { ok: true, from: oggi, to: oggi, items: [
+      { id: "OL1", subject: "Call con il fornitore", start: `${oggi}T11:00`, end: `${oggi}T11:30` },
+      { id: "OL2", subject: "Consulenza Marco", start: `${oggi}T09:00`, end: `${oggi}T13:00` },
+    ] });
+    assert(r.events === 2 && r.created === 1, JSON.stringify(r));
+    const cons = (await api("GET", `/api/consultations?consultant_id=${marco.id}`))[0];
+    assert(cons && cons.location === "Sala server" && cons.hours === 4 && cons.outlook_key, JSON.stringify(cons));
+    await page.evaluate(async () => { (await import("/js/ui.js")).store.settings = await (await fetch("/api/settings")).json(); });
+    await go("#/oggi");
+    await page.waitForSelector('main :text("Call con il fornitore")', { timeout: 10000 });
+    await page.goto(`${BASE}/#/calendario`); await page.waitForSelector(".page-head");
+    await click('.page-head .segmented >> text=Mese');
+    await page.waitForSelector(".cal-item.outlook", { timeout: 10000 });
+    const chips = await page.$$eval(".cal-item.outlook", (els) => els.map((e) => e.textContent));
+    assert(chips.some((c) => c.includes("Call con il fornitore")) && !chips.some((c) => c.includes("Consulenza Marco")), JSON.stringify(chips));
+    await click('.cal-item.outlook:has-text("Call con il fornitore")');
+    await page.waitForSelector('#panel.open :text("Appuntamento di Outlook")');
+    await click('#panel button:has-text("Non farne una consulenza")'); await page.waitForTimeout(500);
+    const evs = await api("GET", `/api/outlook/events?from=${oggi}&to=${oggi}`);
+    assert(evs.find((e) => e.subject === "Call con il fornitore").ignored === 1, "non segnato come da ignorare");
+    await go("#/impostazioni");
+    await page.waitForSelector('main :text("Calendario di Outlook")');
+    assert((await page.textContent("main")).includes("2 appuntamenti"), "manca lo stato della lettura");
+  });
+
   await check("nessun errore JavaScript", async () => { assert(!errors.length, errors.join(" | ")); });
   await browser.close();
   console.log(JSON.stringify(results));

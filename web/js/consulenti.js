@@ -75,10 +75,13 @@ export function openTemplateEditor(tpl, { prefill = {}, onSave } = {}) {
   return openEditor("consultation_templates", tpl, {
     prefill, onSave,
     title: tpl?.id ? "Modello di consulenza" : "Nuovo modello di consulenza",
-    layout: [["name"], ["consultant_id", "customer_id"], ["title"], ["location", "project_id"], ["activities"], ["notes"]],
+    layout: [["name"], ["consultant_id", "customer_id"], ["title"], ["location", "project_id"], ["activities"], ["notes"], ["outlook_match"]],
     extra: (v) => {
       const sel = h("select", { name: "_repeat", id: "f-_repeat" }, repeatOptions(false).map(([k, l]) => h("option", { value: k, selected: k === repeatValue(v) }, l)));
-      return [h("label", { class: "field", for: "f-_repeat" }, "Si ripete", sel),
+      return [h("p", { class: "hint", style: { marginTop: "-8px" } }, "Riconosci in Outlook: parole (separate da virgola) che si trovano nell'oggetto o nei partecipanti "
+        + "degli appuntamenti di Outlook di questa consulenza, es. «Consulenza Sara, sara.bianchi@». Con il calendario di Outlook attivo "
+        + "(Impostazioni) quegli appuntamenti diventano consulenze con i dati di questo modello."),
+        h("label", { class: "field", for: "f-_repeat" }, "Si ripete", sel),
         h("p", { class: "hint" }, "Con «Nuova consulenza → da modello» la consulenza nasce già con consulente, cliente, luogo, attività e ripetizione. "
           + "Chiudendo la giornata nasce la successiva (es. dopo 2 settimane).")];
     },
@@ -135,6 +138,7 @@ export function templatesView(tpls, reload) {
       h("div", { class: "main-col" }, h("div", { class: "t-title" }, t.name),
         h("div", { class: "meta" }, t.consultant_name ? h("span", {}, t.consultant_name) : badge("senza consulente", "warn"), customerChip(t),
           t.location ? h("span", {}, t.location) : null, repeatText(t) ? h("span", {}, `↻ ${repeatText(t)}`) : null,
+          t.outlook_match ? h("span", { title: "Riconosce gli appuntamenti di Outlook con queste parole" }, `Outlook: «${t.outlook_match}»`) : null,
           h("span", {}, `${(t.activities || []).length} attività`))),
       h("button", { class: "btn btn-sm", type: "button", onclick: (e) => { e.stopPropagation(); newFromTemplate(t, reload); } }, icon("plus"), "Crea consulenza"))))];
 }

@@ -517,6 +517,7 @@ add(Resource(
         "activities": ("lines", "Attività", None), "notes": ("longtext", "Note", "rich"),
         "next_mode": ("enum", "Si ripete", ("nessuna", "settimana", "mese")),
         "next_weeks": ("int", "Ogni quante settimane", (1, 8)),
+        "outlook_match": ("text", "Riconosci in Outlook", None),
     },
     required=("name",), title="name",
     select="""SELECT mt.*, co.name AS consultant_name, cu.name AS customer_name, cu.code AS customer_code, p.name AS project_name

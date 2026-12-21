@@ -1,6 +1,7 @@
 // Calendario: mese o settimana con appuntamenti, scadenze dei task, consulenze, modifiche e scadenze.
 import { get, qs } from "../api.js";
 import { layoutDay } from "../calendar-layout.js";
+import { openOutlookEvent, outlookEvents, outlookOn } from "../outlook.js";
 import {
   openChangeEditor, openConsultationEditor, openDeadlineEditor, openEventEditor, openTaskEditor,
 } from "../editors.js";
@@ -32,9 +33,10 @@ export async function render(root, ctx) {
     to = addDays(from, 6);
   }
   const f = { from, to, customer_id: state.customer_id };
-  const [events, tasks, cons, changes, deadlines] = await Promise.all([
+  const [events, tasks, cons, changes, deadlines, olEvents] = await Promise.all([
     get(`/api/events${qs(f)}`), get(`/api/tasks${qs({ customer_id: state.customer_id, open: "1", due_to: to })}`),
     get(`/api/consultations${qs(f)}`), get(`/api/changes${qs(f)}`), get(`/api/deadlines${qs({ ...f, status: "attiva" })}`),
+    state.customer_id ? [] : outlookEvents(from, to),
   ]);
   if (!ctx.isCurrent()) return;
   const reload = () => render(root, ctx);
@@ -45,15 +47,25 @@ export async function render(root, ctx) {
     const end = (e.end || e.start).slice(0, 10);
     for (let i = 0; d <= end && i < 60; i++, d = addDays(d, 1)) put(d, { kind: "ev", e, sort: e.all_day ? "00" : e.start.slice(11, 16) });
   }
-  for (const t of tasks) if (t.due_date && t.due_date >= from) put(t.due_date, { kind: "task", t, sort: "99" });
+  // i task delle consulenze compaiono già come consulenze
+  for (const t of tasks) if (t.due_date && t.due_date >= from && t.kind !== "consulenza") put(t.due_date, { kind: "task", t, sort: "99" });
   for (const c of cons) {
     let d = c.date_start;
     for (let i = 0; d <= (c.date_end || c.date_start) && i < 30; i++, d = addDays(d, 1)) put(d, { kind: "cons", c, sort: "01" });
   }
   for (const c of changes) { const w = (c.executed_at || c.planned_at); if (w) put(w.slice(0, 10), { kind: "change", c, sort: w.slice(11, 16) }); }
   for (const d of deadlines) put(d.due_date, { kind: "dl", d, sort: "02" });
+  // Outlook: quelli diventati consulenze compaiono già come consulenze
+  for (const o of olEvents) {
+    if (o.consultation_id) continue;
+    let d = o.start.slice(0, 10);
+    const end = (o.end || o.start).slice(0, 10);
+    for (let i = 0; d <= end && i < 60; i++, d = addDays(d, 1)) put(d, { kind: "ol", o, sort: o.all_day ? "00" : o.start.slice(11, 16) });
+  }
 
   const chip = (it) => {
+    if (it.kind === "ol") return h("div", { class: `cal-item outlook${it.o.cancelled ? " cancelled" : ""}`, title: `Outlook: ${it.o.subject}`, onclick: (x) => { x.stopPropagation(); openOutlookEvent(it.o, reload); } },
+      it.o.all_day ? "" : `${it.o.start.slice(11, 16)} `, it.o.subject);
     if (it.kind === "ev") return h("div", { class: "cal-item", title: it.e.title, onclick: (x) => { x.stopPropagation(); openEventEditor(it.e, { onSave: reload }); } },
       it.e.all_day ? "" : `${it.e.start.slice(11, 16)} `, it.e.recurrence_group ? "↻ " : "", it.e.title);
     if (it.kind === "task") return h("div", { class: `cal-item task ${it.t.due_date < todayISO() ? "late" : ""}`, title: it.t.title, onclick: (x) => { x.stopPropagation(); openTaskEditor(it.t, { onSave: reload }); } }, "☐ ", it.t.title);
@@ -90,7 +102,8 @@ export async function render(root, ctx) {
     const days = [...Array(7)].map((_, i) => addDays(from, i));
     days.forEach((d) => grid.append(h("div", { class: `wh${d === todayISO() ? " today" : ""}` }, `${DOW[(parseISO(d).getDay() + 6) % 7]} ${parseISO(d).getDate()}`)));
     grid.append(h("div", { class: "allday", style: { borderLeft: "0" } }, h("span", { class: "small muted" }, "giorno")));
-    days.forEach((d) => grid.append(h("div", { class: "allday" }, (byDay[d] || []).filter((it) => it.kind !== "ev" || it.e.all_day || it.e.start.slice(0, 10) !== d).map(chip))));
+    const timedHere = (it, d) => (it.kind === "ev" && !it.e.all_day && it.e.start.slice(0, 10) === d) || (it.kind === "ol" && !it.o.all_day && it.o.start.slice(0, 10) === d);
+    days.forEach((d) => grid.append(h("div", { class: "allday" }, (byDay[d] || []).filter((it) => !timedHere(it, d) && (it.kind !== "change" || !it.sort)).map(chip))));
     const hours = h("div", { class: "hours", style: { height: `${(H1 - H0) * PX}px` } });
     for (let hr = H0; hr <= H1; hr++) hours.append(h("div", { class: "hlab", style: { top: `${(hr - H0) * PX}px` } }, `${hr}:00`));
     grid.append(hours);
@@ -101,11 +114,12 @@ export async function render(root, ctx) {
         openEventEditor(null, { prefill: { start: `${d}T${String(hr).padStart(2, "0")}:00`, end: `${d}T${String(hr + 1).padStart(2, "0")}:00` }, onSave: reload });
       } });
       for (let hr = H0; hr <= H1; hr++) col.append(h("div", { class: "hline", style: { top: `${(hr - H0) * PX}px` } }));
-      const timed = (byDay[d] || []).filter((it) => (it.kind === "ev" && !it.e.all_day && it.e.start.slice(0, 10) === d) || (it.kind === "change" && it.sort))
+      const timed = (byDay[d] || []).filter((it) => timedHere(it, d) || (it.kind === "change" && it.sort))
         .map((it) => {
-          const start = it.kind === "ev" ? it.e.start : (it.c.executed_at || it.c.planned_at);
+          const ev = it.kind === "ev" ? it.e : it.kind === "ol" ? { start: it.o.start, end: it.o.end } : null;
+          const start = ev ? ev.start : (it.c.executed_at || it.c.planned_at);
           const s = Number(start.slice(11, 13)) * 60 + Number(start.slice(14, 16));
-          const endIso = it.kind === "ev" && it.e.end && it.e.end.slice(0, 10) === d ? it.e.end : null;
+          const endIso = ev && ev.end && ev.end.slice(0, 10) === d ? ev.end : null;
           const e = endIso ? Number(endIso.slice(11, 13)) * 60 + Number(endIso.slice(14, 16)) : s + 45;
           return { it, startMin: s, endMin: Math.max(e, s + 20) };
         });
@@ -113,10 +127,10 @@ export async function render(root, ctx) {
         const { it, startMin, endMin } = p.item;
         const top = Math.max(0, (startMin - H0 * 60) / 60 * PX);
         col.append(h("div", {
-          class: `wev ${it.kind === "change" ? "change" : ""}`,
+          class: `wev ${it.kind === "change" ? "change" : it.kind === "ol" ? `outlook${it.o.cancelled ? " cancelled" : ""}` : ""}`,
           style: { top: `${top}px`, height: `${Math.max(18, (endMin - startMin) / 60 * PX - 2)}px`, left: `${(p.col / p.cols) * 100}%`, width: `${100 / p.cols}%` },
-          onclick: () => it.kind === "ev" ? openEventEditor(it.e, { onSave: reload }) : openChangeEditor(it.c, { onSave: reload }),
-        }, h("b", {}, it.kind === "ev" ? `${it.e.recurrence_group ? "↻ " : ""}${it.e.title}` : `⇄ ${it.c.title}`), h("div", {}, `${String(Math.floor(startMin / 60)).padStart(2, "0")}:${String(startMin % 60).padStart(2, "0")}`)));
+          onclick: () => it.kind === "ev" ? openEventEditor(it.e, { onSave: reload }) : it.kind === "ol" ? openOutlookEvent(it.o, reload) : openChangeEditor(it.c, { onSave: reload }),
+        }, h("b", {}, it.kind === "ev" ? `${it.e.recurrence_group ? "↻ " : ""}${it.e.title}` : it.kind === "ol" ? it.o.subject : `⇄ ${it.c.title}`), h("div", {}, `${String(Math.floor(startMin / 60)).padStart(2, "0")}:${String(startMin % 60).padStart(2, "0")}`)));
       }
       grid.append(col);
     }
@@ -131,7 +145,7 @@ export async function render(root, ctx) {
       customerFilter(customers, state.customer_id, (e) => { state.customer_id = e.target.value; render(root, ctx); }),
       h("button", { class: "btn btn-primary", type: "button", onclick: () => openEventEditor(null, { onSave: reload }) }, icon("plus"), "Appuntamento")),
     h("div", { class: "legend", style: { marginBottom: "10px" } },
-      h("span", { style: { "--c": "var(--info)" } }, "Appuntamenti"), h("span", { style: { "--c": "var(--line-strong)" } }, "Task in scadenza"),
+      h("span", { style: { "--c": "var(--info)" } }, "Appuntamenti"), outlookOn() ? h("span", { style: { "--c": "var(--outlook)" } }, "Outlook") : null, h("span", { style: { "--c": "var(--line-strong)" } }, "Task in scadenza"),
       h("span", { style: { "--c": "var(--accent)" } }, "Consulenze"), h("span", { style: { "--c": "var(--warn-solid)" } }, "Modifiche"),
       h("span", { style: { "--c": "var(--violet)" } }, "Scadenze")),
     grid);

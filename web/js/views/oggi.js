@@ -3,6 +3,7 @@ import { get } from "../api.js";
 import { openEventEditor, openNoteEditor, openTaskEditor } from "../editors.js";
 import { newsCard, weatherCard, weatherChip } from "../esterni.js";
 import { HEIGHTS, PANELS, ZONES, loadLayout, panelTitle, resetLayout, saveLayout } from "../home.js";
+import { outlookRow } from "../outlook.js";
 import { changeRow, consultationRow, deadlineRow, eventRow, list, taskRow, waitRow } from "../rows.js";
 import {
   addDays, card, clear, fmtDate, fmtLongDate, fmtMin, h, icon, kpi, mondayOf, plural, popMenu, toast,
@@ -29,7 +30,8 @@ function builders(d) {
   const late = [...d.overdue, ...d.due_today.filter((t) => t.planned_for !== d.today)];
   const progress = d.in_progress.filter((t) => t.planned_for !== d.today);
   const agenda = [...d.consultations_today.map((c) => ({ t: "00:00", node: consultationRow(c) })),
-    ...d.events_today.map((e) => ({ t: e.all_day ? "00:00" : e.start.slice(11, 16), node: eventRow(e) }))].sort((a, b) => a.t.localeCompare(b.t));
+    ...d.events_today.map((e) => ({ t: e.all_day ? "00:00" : e.start.slice(11, 16), node: eventRow(e) })),
+    ...(d.outlook_today || []).map((e) => ({ t: e.all_day ? "00:00" : e.start.slice(11, 16), node: outlookRow(e) }))].sort((a, b) => a.t.localeCompare(b.t));
   return {
     kpis: () => h("div", { class: "kpis", style: { marginBottom: 0 } },
       kpi("In ritardo", d.overdue.length, d.overdue.length ? `il più vecchio: ${fmtDate(d.overdue[0].due_date)}` : "tutto in pari", d.overdue.length ? "danger" : "", "#/task"),

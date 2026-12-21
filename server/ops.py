@@ -33,11 +33,17 @@ SETTINGS_DEFAULTS = {
     "backup_encrypted": 0,       # backup cifrati con password
     "backup_key": "",            # chiave dei backup su questo PC (mai esportata né mostrata)
     "backup_salt": "",
+    "outlook_enabled": 0,        # calendario di Outlook classico dentro Plancia
+    "outlook_since": None,       # consulenze dagli appuntamenti solo da questa data (quando si è attivato)
+    "outlook_days_ahead": 90,
+    "outlook_last_sync": None,
+    "outlook_last_error": None,
+    "outlook_count": 0,
 }
 SECRET_SETTINGS = ("backup_key", "backup_salt")
 THEMES = ("auto", "chiaro", "scuro", "salvia", "lavanda", "sabbia", "cobalto", "corallo", "smeraldo")
 PUBLIC_SETTINGS = ("backup_dir", "retention_days", "theme", "density", "work_hours", "day_start", "day_end",
-                   "notifications", "home_extras", "weather_place", "news_topics", "news_feeds")
+                   "notifications", "home_extras", "weather_place", "news_topics", "news_feeds", "outlook_enabled", "outlook_days_ahead")
 JSON_SETTINGS = ("weather_place", "news_topics", "news_feeds")
 
 
@@ -51,7 +57,8 @@ def get_settings(conn):
                 values[key] = json.loads(values[key])
             except ValueError:
                 values[key] = SETTINGS_DEFAULTS[key]
-    for key, cast in (("retention_days", int), ("work_hours", float), ("notifications", int), ("home_extras", int), ("backup_encrypted", int)):
+    for key, cast in (("retention_days", int), ("work_hours", float), ("notifications", int), ("home_extras", int), ("backup_encrypted", int),
+                      ("outlook_enabled", int), ("outlook_days_ahead", int), ("outlook_count", int)):
         try:
             values[key] = cast(values[key])
         except (TypeError, ValueError):
@@ -208,8 +215,14 @@ def put_settings(conn, data, internal=False):
             raise ValidationError("Tema non valido")
         elif key == "density" and value not in ("comoda", "compatta"):
             raise ValidationError("Densità non valida")
-        elif key in ("notifications", "home_extras"):
+        elif key in ("notifications", "home_extras", "outlook_enabled"):
             value = 1 if value in (1, True, "1", "true") else 0
+            if key == "outlook_enabled" and value and not get_settings(conn).get("outlook_since"):
+                clean["outlook_since"] = date.today().isoformat()
+        elif key == "outlook_days_ahead":
+            value = as_int(value, "Giorni")
+            if value is None or not 7 <= value <= 365:
+                raise ValidationError("Giorni del calendario di Outlook: tra 7 e 365")
         elif key == "weather_place":
             value = _clean_place(value)
         elif key == "news_topics":
@@ -791,6 +804,8 @@ def linked_tasks(conn, cid, ctx=LOCAL):
 
 def delete_consultation(conn, cid, ctx=LOCAL):
     cons = get_item(conn, "consultations", cid)
+    if cons.get("outlook_key"):  # l'appuntamento di Outlook resta: non ricreare la consulenza
+        conn.execute("UPDATE outlook_events SET ignored = 1 WHERE key = ?", (cons["outlook_key"],))
     crud.delete_item(conn, "tasks", cons["task_id"], ctx)
 
 

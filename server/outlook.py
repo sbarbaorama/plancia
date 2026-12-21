@@ -1,0 +1,321 @@
+"""Calendario di Outlook classico dentro Plancia.
+
+`outlook.ps1` legge il calendario con COM (solo lettura) e lo scrive in data/outlook_calendario.json; qui lo si
+importa in `outlook_events`, una copia che il Calendario e la pagina Oggi mostrano accanto agli appuntamenti di
+Plancia. Gli appuntamenti riconosciuti da un modello di consulenza (parole nell'oggetto o nei partecipanti)
+diventano consulenze con le informazioni del modello; se l'appuntamento si sposta, la consulenza lo segue.
+"""
+import json
+import logging
+import os
+import re
+import subprocess
+import threading
+import unicodedata
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from . import crud, ops
+from .crud import ValidationError, now_iso
+
+log = logging.getLogger("plancia.outlook")
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "outlook.ps1"
+CANCELLED = (5, 7)  # olMeetingCanceled, olMeetingReceivedAndCanceled
+_lock = threading.Lock()
+
+
+def _fold(text) -> str:
+    text = unicodedata.normalize("NFKD", str(text or "")).casefold()
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def _dt(value, label="Data"):
+    value = str(value or "").strip()[:16]
+    try:
+        return datetime.fromisoformat(value).strftime("%Y-%m-%dT%H:%M")
+    except ValueError:
+        raise ValidationError(f"Calendario di Outlook: {label} non valida ({value!r})")
+
+
+def _text(value, limit=300):
+    return " ".join(str(value or "").split())[:limit]
+
+
+def normalize(item) -> dict:
+    """Un appuntamento come lo scrive outlook.ps1 → riga di outlook_events."""
+    if not isinstance(item, dict) or not item.get("id"):
+        raise ValidationError("Calendario di Outlook: appuntamento senza id")
+    start = _dt(item.get("start"), "inizio")
+    end = _dt(item.get("end") or item.get("start"), "fine")
+    all_day = bool(item.get("all_day"))
+    if all_day and end > start and end[11:] == "00:00":
+        # Outlook: un giorno intero finisce alle 00:00 del giorno dopo
+        end = (datetime.fromisoformat(end) - timedelta(days=1)).strftime("%Y-%m-%dT00:00")
+    gid = str(item["id"])[:300]
+    return {
+        "key": f"{gid}|{start[:10]}", "gid": gid, "subject": _text(item.get("subject")) or "(senza oggetto)",
+        "start": start, "end": end, "all_day": int(all_day), "location": _text(item.get("location")),
+        "organizer": _text(item.get("organizer")), "attendees": _text("; ".join(x for x in (item.get("attendees"), item.get("optional")) if x), 2000),
+        "categories": _text(item.get("categories")), "body": str(item.get("body") or "")[:3000].strip(),
+        "busy": int(item.get("busy") if isinstance(item.get("busy"), int) else 2), "recurring": int(bool(item.get("recurring"))),
+        "cancelled": int(item.get("meeting_status") in CANCELLED or _fold(item.get("subject")).startswith(("annullato:", "canceled:", "cancelled:"))),
+    }
+
+
+# ---------------------------------------------------------------- modelli
+def _keywords(tpl):
+    return [k for k in (_fold(x).strip() for x in re.split(r"[,;\n]", tpl.get("outlook_match") or "")) if len(k) >= 2]
+
+
+def match_template(ev, templates):
+    """Il modello che riconosce l'appuntamento (quello con la parola più lunga), o None."""
+    hay = _fold(f"{ev['subject']} \n {ev['attendees']} \n {ev['organizer']}")
+    best, size = None, 0
+    for tpl in templates:
+        for k in _keywords(tpl):
+            if k in hay and len(k) > size and tpl.get("consultant_id"):
+                best, size = tpl, len(k)
+    return best
+
+
+def _hours_of(ev, consultant):
+    """Ore per un appuntamento con orario più corto di una giornata (es. mezza giornata); None = automatico."""
+    if ev["all_day"] or ev["start"][:10] != ev["end"][:10]:
+        return None
+    minutes = (datetime.fromisoformat(ev["end"]) - datetime.fromisoformat(ev["start"])).total_seconds() / 60
+    per_day = (consultant or {}).get("hours_per_day") or 8
+    hours = round(minutes / 30) / 2
+    return hours if 0 < hours < per_day else None
+
+
+def _dates_of(ev):
+    start = ev["start"][:10]
+    end = ev["end"][:10] if ev["end"] and ev["end"][:10] > start else None
+    return start, end
+
+
+def _create_from(conn, ev, tpl, ctx):
+    consultant = crud.get_item(conn, "contacts", tpl["consultant_id"])
+    start, end = _dates_of(ev)
+    # c'è già la consulenza di quel giorno (es. nata chiudendo la precedente)? la si collega
+    row = conn.execute("""SELECT id FROM consultations WHERE consultant_id = ? AND date_start = ? AND outlook_key IS NULL
+                          ORDER BY template_id = ? DESC, id LIMIT 1""", (tpl["consultant_id"], start, tpl["id"])).fetchone()
+    if row:
+        conn.execute("UPDATE consultations SET outlook_key = ?, outlook_state = '', updated_at = ? WHERE id = ?", (ev["key"], now_iso(), row[0]))
+        return "linked"
+    extra = {"location": tpl["location"] or ev["location"], "hours": _hours_of(ev, consultant)}
+    cons = ops.consultation_from_template(conn, tpl["id"], start, end, extra, ctx)
+    conn.execute("UPDATE consultations SET outlook_key = ? WHERE id = ?", (ev["key"], cons["id"]))
+    return "created"
+
+
+def create_consultation_for(conn, event_id, template_id=None, ctx=crud.LOCAL):
+    """Consulenza da un appuntamento di Outlook scelto nel calendario (con o senza modello)."""
+    ev = conn.execute("SELECT * FROM outlook_events WHERE id = ?", (crud.as_int(event_id, "Appuntamento"),)).fetchone()
+    if not ev:
+        raise crud.NotFound("Appuntamento di Outlook non trovato")
+    ev = dict(ev)
+    linked = conn.execute("SELECT id FROM consultations WHERE outlook_key = ?", (ev["key"],)).fetchone()
+    if linked:
+        return crud.get_item(conn, "consultations", linked[0])
+    with crud.transaction(conn):
+        if template_id:
+            tpl = crud.get_item(conn, "consultation_templates", crud.as_int(template_id, "Modello"))
+            if not tpl.get("consultant_id"):
+                raise ValidationError("Il modello non ha un consulente: sceglilo nel modello")
+            _create_from(conn, ev, tpl, ctx)
+            row = conn.execute("SELECT id FROM consultations WHERE outlook_key = ?", (ev["key"],)).fetchone()
+            return crud.get_item(conn, "consultations", row[0])
+        return None
+
+
+def link_consultation(conn, event_id, cid):
+    """Collega all'appuntamento una consulenza creata a mano (così non se ne crea un'altra)."""
+    ev = conn.execute("SELECT key FROM outlook_events WHERE id = ?", (crud.as_int(event_id, "Appuntamento"),)).fetchone()
+    if not ev:
+        raise crud.NotFound("Appuntamento di Outlook non trovato")
+    cons = crud.get_item(conn, "consultations", crud.as_int(cid, "Consulenza"))
+    with crud.transaction(conn):
+        conn.execute("UPDATE consultations SET outlook_key = NULL WHERE outlook_key = ?", (ev[0],))
+        conn.execute("UPDATE consultations SET outlook_key = ?, outlook_state = '' WHERE id = ?", (ev[0], cons["id"]))
+    return crud.get_item(conn, "consultations", cons["id"])
+
+
+# ---------------------------------------------------------------- import
+def import_payload(conn, payload, today=None, ctx=crud.LOCAL) -> dict:
+    """Importa il file scritto da outlook.ps1. Restituisce i conteggi."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        raise ValidationError("File del calendario di Outlook non valido")
+    today = today or date.today()
+    events = {}
+    for item in payload["items"]:
+        try:
+            ev = normalize(item)
+        except ValidationError as e:
+            log.warning("%s", e)
+            continue
+        events[ev["key"]] = ev
+    starts = sorted(e["start"][:10] for e in events.values())
+    w_from = str(payload.get("from") or (starts[0] if starts else today.isoformat()))[:10]
+    w_to = str(payload.get("to") or (starts[-1] if starts else today.isoformat()))[:10]
+    settings = ops.get_settings(conn)
+    since = settings.get("outlook_since") or today.isoformat()
+    stats = {"events": len(events), "created": 0, "linked": 0, "moved": 0, "vanished": 0}
+    now = now_iso()
+    with crud.transaction(conn):
+        old = {r["key"]: dict(r) for r in conn.execute(
+            "SELECT * FROM outlook_events WHERE substr(start, 1, 10) BETWEEN ? AND ?", (w_from, w_to))}
+        for ev in events.values():
+            conn.execute("""INSERT INTO outlook_events(key, gid, subject, start, end, all_day, location, organizer, attendees,
+                            categories, body, busy, recurring, cancelled, updated_at)
+                            VALUES (:key, :gid, :subject, :start, :end, :all_day, :location, :organizer, :attendees,
+                            :categories, :body, :busy, :recurring, :cancelled, :now)
+                            ON CONFLICT(key) DO UPDATE SET gid = excluded.gid, subject = excluded.subject, start = excluded.start,
+                            end = excluded.end, all_day = excluded.all_day, location = excluded.location, organizer = excluded.organizer,
+                            attendees = excluded.attendees, categories = excluded.categories, body = excluded.body, busy = excluded.busy,
+                            recurring = excluded.recurring, cancelled = excluded.cancelled, updated_at = excluded.updated_at""",
+                         {**ev, "now": now})
+        gone = [k for k in old if k not in events]
+        if gone:
+            conn.executemany("DELETE FROM outlook_events WHERE key = ?", [(k,) for k in gone])
+        linked_keys = {r[0] for r in conn.execute("SELECT outlook_key FROM consultations WHERE outlook_key IS NOT NULL")}
+        # appuntamenti spariti: spostati (stesso id, altro giorno vicino) oppure tolti da Outlook
+        for key in gone:
+            row = conn.execute("SELECT * FROM consultations WHERE outlook_key = ?", (key,)).fetchone()
+            if not row:
+                continue
+            cons = dict(row)
+            gid, day = key.rsplit("|", 1)
+            moved = None
+            for ev in events.values():
+                if ev["gid"] == gid and ev["key"] not in linked_keys and abs((date.fromisoformat(ev["start"][:10]) - date.fromisoformat(day)).days) <= 7:
+                    moved = ev
+                    break
+            if moved and cons["status"] != "chiusa":
+                start, end = _dates_of(moved)
+                conn.execute("UPDATE consultations SET outlook_key = ?, outlook_state = '' WHERE id = ?", (moved["key"], cons["id"]))
+                ops.update_consultation(conn, cons["id"], {"date_start": start, "date_end": end}, ctx)
+                linked_keys.add(moved["key"])
+                stats["moved"] += 1
+            elif cons["status"] != "chiusa":
+                conn.execute("UPDATE consultations SET outlook_state = 'sparito', updated_at = ? WHERE id = ?", (now, cons["id"]))
+                stats["vanished"] += 1
+        # stato delle consulenze collegate ad appuntamenti ancora presenti
+        for ev in events.values():
+            if ev["key"] in linked_keys:
+                conn.execute("UPDATE consultations SET outlook_state = ? WHERE outlook_key = ? AND outlook_state != ?",
+                             ("annullato" if ev["cancelled"] else "", ev["key"], "annullato" if ev["cancelled"] else ""))
+        # appuntamenti riconosciuti da un modello → consulenze
+        templates = [t for t in crud.list_items(conn, "consultation_templates", {}, ctx) if _keywords(t)]
+        if templates:
+            ignored = {r[0] for r in conn.execute("SELECT key FROM outlook_events WHERE ignored = 1")}
+            for ev in sorted(events.values(), key=lambda e: e["start"]):
+                if ev["key"] in linked_keys or ev["key"] in ignored or ev["cancelled"] or ev["start"][:10] < since:
+                    continue
+                tpl = match_template(ev, templates)
+                if not tpl:
+                    continue
+                try:
+                    with crud.transaction(conn):
+                        stats[_create_from(conn, ev, tpl, ctx)] += 1
+                    linked_keys.add(ev["key"])
+                except ValidationError as e:
+                    log.warning("Consulenza da «%s» del %s non creata: %s", ev["subject"], ev["start"][:10], e)
+    return stats
+
+
+# ---------------------------------------------------------------- lettura per l'interfaccia
+def events_between(conn, d_from, d_to, ctx=crud.LOCAL):
+    rows = conn.execute("""SELECT oe.*, cn.id AS consultation_id, cn.status AS consultation_status
+                           FROM outlook_events oe LEFT JOIN consultations cn ON cn.outlook_key = oe.key
+                           WHERE substr(oe.start, 1, 10) <= ? AND substr(COALESCE(oe.end, oe.start), 1, 10) >= ?
+                           ORDER BY oe.start, oe.id""", (d_to, d_from)).fetchall()
+    templates = [t for t in crud.list_items(conn, "consultation_templates", {}, ctx) if _keywords(t)]
+    out = []
+    for r in rows:
+        ev = dict(r)
+        tpl = match_template(ev, templates) if templates else None
+        ev["template_id"] = tpl["id"] if tpl else None
+        ev["template_name"] = tpl["name"] if tpl else None
+        out.append(ev)
+    return out
+
+
+def set_ignored(conn, event_id, ignored=True):
+    n = conn.execute("UPDATE outlook_events SET ignored = ? WHERE id = ?", (1 if ignored else 0, crud.as_int(event_id, "Appuntamento"))).rowcount
+    if not n:
+        raise crud.NotFound("Appuntamento di Outlook non trovato")
+
+
+# ---------------------------------------------------------------- lettura da Outlook (Windows)
+def run_export(out: Path, days_back=14, days_ahead=90, force=False, timeout=180) -> dict:
+    """Lancia outlook.ps1 senza finestre e legge il file che scrive."""
+    if os.name != "nt":
+        raise ValidationError("Il calendario di Outlook classico si legge solo su Windows")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
+           "-Out", str(out), "-DaysBack", str(int(days_back)), "-DaysAhead", str(int(days_ahead))]
+    if force:
+        cmd.append("-Forza")
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        raise ValidationError("Outlook non ha risposto in tempo (è bloccato su una finestra?)")
+    try:
+        return json.loads(out.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        raise ValidationError("Outlook non ha restituito il calendario")
+
+
+def sync(conn, data_dir: Path, force=False, runner=None, today=None) -> dict:
+    """Legge il calendario da Outlook e lo importa. force: apre Outlook anche se è chiuso."""
+    if not _lock.acquire(blocking=False):
+        return {"ok": False, "busy": True, "error": "Lettura del calendario già in corso"}
+    try:
+        s = ops.get_settings(conn)
+        try:
+            payload = (runner or run_export)(Path(data_dir) / "outlook_calendario.json", 14, s["outlook_days_ahead"], force)
+        except ValidationError as e:
+            ops.put_settings(conn, {"outlook_last_error": str(e)}, internal=True)
+            raise
+        if not payload.get("ok"):
+            err = payload.get("error") or "errore sconosciuto"
+            closed = err == "outlook_chiuso"
+            msg = "Outlook è chiuso: il calendario si aggiorna quando lo apri" if closed else f"Outlook: {err}"
+            ops.put_settings(conn, {"outlook_last_error": msg}, internal=True)
+            return {"ok": False, "closed": closed, "error": msg}
+        stats = import_payload(conn, payload, today)
+        ops.put_settings(conn, {"outlook_last_sync": now_iso(), "outlook_last_error": None, "outlook_count": stats["events"]}, internal=True)
+        log.info("Calendario di Outlook: %s", stats)
+        return {"ok": True, **stats}
+    finally:
+        _lock.release()
+
+
+def start_thread(db_path, connect, interval_s=900, first_delay_s=60):
+    """Ogni 15 minuti, se attivato in Impostazioni, rilegge il calendario (senza aprire Outlook se è chiuso)."""
+    stop = threading.Event()
+
+    def loop():
+        if stop.wait(first_delay_s):
+            return
+        while True:
+            try:
+                conn = connect(db_path)
+                try:
+                    if ops.get_settings(conn)["outlook_enabled"]:
+                        sync(conn, Path(db_path).parent)
+                finally:
+                    conn.close()
+            except ValidationError as e:
+                log.warning("Calendario di Outlook: %s", e)
+            except Exception:
+                log.exception("Errore nella lettura del calendario di Outlook")
+            if stop.wait(interval_s):
+                return
+
+    thread = threading.Thread(target=loop, name="outlook", daemon=True)
+    thread.stop = stop
+    thread.start()
+    return thread

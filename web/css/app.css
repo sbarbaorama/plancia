@@ -864,3 +864,10 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 3px; padding
 .order-row:hover b { color: var(--accent-ink); }
 table.cons-hours tbody tr { cursor: pointer; }
 table.cons-hours tbody tr:hover td { background: var(--surface-2); }
+
+/* ------------------------------------------------------------------ Outlook */
+:root { --outlook: #0f6cbd; }
+.cal-item.outlook, .wev.outlook { background: var(--surface); color: var(--ink); border: 1px dashed color-mix(in srgb, var(--outlook) 55%, transparent); border-left: 4px solid var(--outlook); }
+.cal-item.outlook { padding-left: 5px; }
+.cal-item.outlook.cancelled, .wev.outlook.cancelled { text-decoration: line-through; opacity: .65; }
+.outlook-body { white-space: pre-wrap; max-height: 40vh; overflow: auto; background: var(--surface-2); padding: 10px 12px; border-radius: 8px; font-family: var(--font); }
