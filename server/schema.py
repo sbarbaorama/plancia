@@ -429,6 +429,7 @@ add(Resource(
     required=("name", "steps"), title="name",
     select="SELECT ct.* FROM checklist_templates ct", order="casefold(ct.name)",
     search=("name", "description"), json_cols=("steps",), attachments=False,
+    form=[["name"], ["description"], ["steps"]],
 ))
 
 add(Resource(

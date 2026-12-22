@@ -564,6 +564,18 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     assert((await page.textContent('.order-row:has-text("Contratto Gamma")')).includes("di cui sue: 4 h"), "manca la parte del consulente");
   });
 
+  await check("checklist: nuovo modello dal modulo (nome, passi) e avvio", async () => {
+    await go("#/checklist");
+    await click('button:has-text("Nuovo modello")');
+    await page.waitForSelector("#panel.open #f-name");
+    await page.fill("#f-name", "Rilascio patch");
+    await page.fill("#f-steps", "Backup\nPatch\nVerifica");
+    await click('#panel button[type="submit"]'); await page.waitForTimeout(700);
+    const t = (await api("GET", "/api/checklist_templates")).find((x) => x.name === "Rilascio patch");
+    assert(t && t.steps.length === 3, JSON.stringify(t));
+    await page.waitForSelector('main :text("Rilascio patch")');
+  });
+
   await check("Ferie, festività e colore delle procedure", async () => {
     const y = new Date().getFullYear() + 1;
     const ugo = await api("POST", "/api/contacts", { name: "Ugo Grigi", is_consultant: true, hours_per_day: 8 });
