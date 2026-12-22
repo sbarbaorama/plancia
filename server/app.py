@@ -139,7 +139,7 @@ def r_update_check(h, conn, q, ctx):
 
 @route("POST", r"/api/update/run")
 def r_update_run(h, conn, q, ctx):
-    return versione.run_update(ROOT)
+    return versione.run_update(ROOT, h.cfg.db_path.parent)
 
 
 @route("GET", r"/api/update/log")

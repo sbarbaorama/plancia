@@ -1,6 +1,6 @@
 // Service worker: conserva l'interfaccia (tutti i file di web/) per aprire l'app anche se il server è spento
 // o tarda a partire. I dati passano sempre dal server. Strategia: prima la rete, poi la copia conservata.
-const CACHE = "plancia-v29";
+const CACHE = "plancia-v30";
 const MINIMO = ["/", "/index.html", "/css/app.css", "/js/app.js", "/js/boot.js"];
 
 self.addEventListener("install", (event) => {

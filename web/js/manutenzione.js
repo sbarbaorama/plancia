@@ -17,7 +17,7 @@ export async function updateBadge() {
 
 /** Aspetta che il server riparta dopo l'aggiornamento, poi ricarica l'app. */
 function waitForRestart(before) {
-  const msg = h("p", { class: "muted" }, "Plancia si sta aggiornando: il server si ferma, scarica la versione nuova e riparte. Ci vuole circa un minuto.");
+  const msg = h("p", { class: "muted" }, "Plancia si sta aggiornando: scarica la versione nuova, ferma il server e lo riavvia. Ci vuole circa un minuto; la pagina si ricarica da sola.");
   const log = h("pre", { class: "small", style: { maxHeight: "30vh", overflow: "auto", whiteSpace: "pre-wrap" }, hidden: true });
   const box = h("div", { id: "update-wait", class: "palette-wrap", style: { alignItems: "center", paddingTop: 0 } },
     h("div", { class: "card card-pad", style: { maxWidth: "520px" } }, h("h2", {}, "Aggiornamento in corso…"), msg, log));
@@ -41,9 +41,12 @@ function waitForRestart(before) {
         box.querySelector(".card").append(h("button", { class: "btn", type: "button", onclick: () => location.reload() }, "Chiudi"));
       }
     } catch { wentDown = true; }
-    if (Date.now() - started > 6 * 60 * 1000) {
+    if (Date.now() - started > 4 * 60 * 1000) {
       clearInterval(poll);
-      clear(msg, "Il server non è ancora ripartito. Avvialo con l'icona «Avvia Plancia» nella cartella, oppure con install.ps1; poi ricarica la pagina.");
+      clear(msg, "Plancia non è ancora ripartita dopo 4 minuti. Apri la cartella di Plancia e lancia aggiorna.ps1 "
+        + "(tasto destro → Esegui con PowerShell): finisce l'aggiornamento e riavvia il server. Poi ricarica questa pagina. "
+        + "Il registro dell'ultimo tentativo è in data\\aggiornamento.log.");
+      box.querySelector(".card").append(h("button", { class: "btn", type: "button", onclick: () => location.reload() }, "Ricarica la pagina"));
     }
   }, 3000);
 }
@@ -64,6 +67,7 @@ export function versionCard() {
             h("button", { class: "btn btn-primary", type: "button", onclick: async () => {
               if (!(await confirmDialog("Aggiornare Plancia adesso?", { confirm: "Aggiorna", danger: false,
                 detail: "Il server si ferma per circa un minuto, scarica la versione nuova e riparte; l'app si ricarica da sola. I tuoi dati non vengono toccati." }))) return;
+              toast("Avvio dell'aggiornamento…", "info", 8000);
               try { await post("/api/update/run"); waitForRestart(i.sha); } catch (err) { showError(err); }
             } }, "Aggiorna ora"))
             : h("div", { class: "small", style: { color: "var(--ok)" } }, icon("check"), " Sei all'ultima versione."),
