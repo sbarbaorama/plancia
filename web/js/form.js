@@ -176,7 +176,8 @@ export async function openEditor(resource, item, opts = {}) {
   const isNew = !item?.id;
   const values = { ...(schema.defaults || {}), ...(item || {}), ...(opts.prefill || {}) };
   const hide = new Set(opts.hide || []);
-  const layout = (opts.layout || schema.form || Object.keys(schema.fields).map((f) => [f]))
+  // senza un layout (form vuoto nello schema) si mostrano tutti i campi, uno per riga
+  const layout = (opts.layout || (schema.form?.length ? schema.form : null) || Object.keys(schema.fields).map((f) => [f]))
     .map((row) => row.filter((f) => !hide.has(f) && schema.fields[f])).filter((row) => row.length);
   const used = Object.fromEntries(layout.flat().map((f) => [f, schema.fields[f]]));
   const fk = await fkData(used);
