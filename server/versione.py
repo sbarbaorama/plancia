@@ -85,18 +85,52 @@ def check(root: Path, data_dir: Path, refresh=False) -> dict:
     return {"installed": inst, "latest": latest, "update_available": available, "error": None}
 
 
-def run_update(root: Path):
-    """Avvia aggiorna.ps1 staccato dal server (che verrà fermato e riavviato dallo script)."""
+def updater_vbs(root: Path) -> str:
+    """Script che avvia aggiorna.ps1 nascosto: lo lancia explorer.exe, cioè il desktop, non il server."""
     script = Path(root) / "aggiorna.ps1"
-    if sys.platform != "win32":
+    cmd = f'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{script}"" -Silenzioso'
+    return ("' Plancia: avvia l'aggiornamento (creato da Plancia quando premi Aggiorna ora)\r\n"
+            'Set sh = CreateObject("WScript.Shell")\r\n'
+            f'sh.Run "{cmd}", 0, False\r\n')
+
+
+def run_update(root: Path, data_dir: Path = None, launch=None, wait_s=20):
+    """Avvia aggiorna.ps1 fuori dal server.
+
+    Il server gira come attività pianificata: i processi che avvia muoiono quando l'attività viene fermata,
+    e aggiorna.ps1 la ferma per sostituire il codice. Per questo lo si fa partire da explorer.exe (come il
+    lettore del calendario di Outlook) e si controlla che sia partito davvero (scrive il registro)."""
+    root = Path(root)
+    script = root / "aggiorna.ps1"
+    if sys.platform != "win32" and launch is None:
         raise ValidationError("L'aggiornamento dall'app funziona su Windows: altrove usa git pull o aggiorna.ps1")
     if not script.is_file():
         raise ValidationError("aggiorna.ps1 non trovato nella cartella di Plancia")
-    flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-    subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Silenzioso"],
-                     cwd=str(root), creationflags=flags, close_fds=True,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return {"started": True}
+    data_dir = Path(data_dir or root / "data")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    log_file = data_dir / "aggiornamento.log"
+    before = log_file.stat().st_mtime if log_file.exists() else 0
+    vbs = data_dir / "aggiorna.vbs"
+    vbs.write_text(updater_vbs(root), encoding="mbcs" if sys.platform == "win32" else "utf-8", errors="replace", newline="")
+    if launch is None:
+        def launch():
+            try:
+                subprocess.Popen(["explorer.exe", str(vbs)], creationflags=0x08000000)  # CREATE_NO_WINDOW
+            except OSError:
+                # ripiego: fuori dal gruppo di processi del server, se Windows lo permette
+                flags = 0x00000008 | 0x00000200 | 0x08000000 | 0x01000000  # DETACHED | NEW_GROUP | NO_WINDOW | BREAKAWAY_FROM_JOB
+                subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Silenzioso"],
+                                 cwd=str(root), creationflags=flags, close_fds=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    launch()
+    # aggiorna.ps1 apre subito il registro: se entro poco non succede, non è partito
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if log_file.exists() and log_file.stat().st_mtime > before:
+            return {"started": True}
+        time.sleep(0.5)
+    raise ValidationError("L'aggiornamento non è partito. Chiudi Plancia e lancia aggiorna.ps1 dalla cartella di Plancia "
+                          "(tasto destro → Esegui con PowerShell).")
 
 
 def update_log(data_dir: Path, lines=60) -> str:
