@@ -26,6 +26,8 @@ ENUM_LABELS = {
     "chiusa": "Chiusa", "giallo": "Giallo", "verde": "Verde", "blu": "Blu", "rosa": "Rosa", "viola": "Viola",
     "arancio": "Arancio", "settimana": "Ogni 7 giorni", "mese": "Una volta al mese", "data": "In una data precisa",
     "ore": "Ore", "euro": "Importo in euro",
+    "nessuno": "Nessuno", "rosso": "Rosso", "azzurro": "Azzurro", "grigio": "Grigio",
+    "ferie": "Ferie", "malattia": "Malattia", "permesso": "Permesso",
     "task": "Task", "consulenza": "Consulenza", "admin": "Amministratore", "membro": "Membro",
 }
 
@@ -75,6 +77,7 @@ def _att(entity, alias):
 
 
 R = {}
+PROC_COLORS = ("nessuno", "rosso", "arancio", "giallo", "verde", "azzurro", "blu", "viola", "rosa", "grigio")
 
 
 def add(res: Resource):
@@ -286,9 +289,12 @@ add(Resource(
         co.email AS consultant_email, co.phone AS consultant_phone,
         cu.name AS customer_name, cu.code AS customer_code,
         t.title AS title, t.project_id AS project_id, p.name AS project_name, t.notes AS notes,
-        workdays(cn.date_start, COALESCE(cn.date_end, cn.date_start)) AS days,
+        workdays(cn.date_start, COALESCE(cn.date_end, cn.date_start), cn.consultant_id) AS days,
         COALESCE(co.hours_per_day, 8) AS consultant_hours_per_day,
-        COALESCE(cn.hours, workdays(cn.date_start, COALESCE(cn.date_end, cn.date_start)) * COALESCE(co.hours_per_day, 8)) AS hours_effective,
+        COALESCE(cn.hours, workdays(cn.date_start, COALESCE(cn.date_end, cn.date_start), cn.consultant_id) * COALESCE(co.hours_per_day, 8)) AS hours_effective,
+        (SELECT ab.kind FROM consultant_absences ab WHERE ab.consultant_id = cn.consultant_id
+            AND ab.date_from <= COALESCE(cn.date_end, cn.date_start) AND COALESCE(ab.date_to, ab.date_from) >= cn.date_start
+            ORDER BY ab.date_from LIMIT 1) AS consultant_absence,
         COALESCE(cn.order_id, {ORDER_FOR}) AS order_effective_id,
         (SELECT o.title FROM consultant_orders o WHERE o.id = COALESCE(cn.order_id, {ORDER_FOR})) AS order_title,
         (SELECT COUNT(*) FROM subtasks s WHERE s.task_id = cn.task_id) AS activities_total,
@@ -309,6 +315,7 @@ add(Resource(
         "title": ("text", "Titolo", None), "category": ("text", "Categoria", None),
         "tags": ("text", "Etichette (separate da virgola)", None), "body": ("longtext", "Testo", "rich"),
         "customer_id": ("fk", "Cliente (facoltativo)", "customers"), "pinned": ("bool", "In evidenza", None),
+        "color": ("enum", "Colore", PROC_COLORS),
         "visibility": ("enum", "Visibilità", VIS),
     },
     required=("title",),
@@ -316,8 +323,8 @@ add(Resource(
         FROM procedures pr LEFT JOIN customers cu ON cu.id = pr.customer_id""",
     order="pr.pinned DESC, casefold(pr.category), casefold(pr.title)",
     search=("title", "category", "tags", "body"), customer_col="pr.customer_id", visibility="team",
-    form=[["title"], ["category", "tags"], ["body"], ["customer_id", "pinned"]],
-    defaults={"visibility": "team"},
+    form=[["title"], ["category", "tags"], ["color"], ["body"], ["customer_id", "pinned"]],
+    defaults={"visibility": "team", "color": "nessuno"},
 ))
 
 add(Resource(
@@ -489,6 +496,24 @@ add(Resource(
 
 # Sezioni che possono avere allegati (e che il backup/import conosce).
 add(Resource(
+    "consultant_absences", "Ferie / assenza del consulente", "ab",
+    fields={
+        "consultant_id": ("fk", "Consulente", "contacts"),
+        "date_from": ("date", "Dal", None), "date_to": ("date", "Al (compreso)", None),
+        "kind": ("enum", "Tipo", ("ferie", "malattia", "permesso", "altro")),
+        "notes": ("text", "Note", None),
+    },
+    required=("consultant_id", "date_from"),
+    select="""SELECT ab.*, co.name AS consultant_name, co.company AS consultant_company,
+        workdays(ab.date_from, COALESCE(ab.date_to, ab.date_from)) AS workdays
+        FROM consultant_absences ab LEFT JOIN contacts co ON co.id = ab.consultant_id""",
+    order="ab.date_from DESC, ab.id DESC", search=("notes",),
+    date_col="ab.date_from", date_end_col="COALESCE(ab.date_to, ab.date_from)",
+    form=[["consultant_id"], ["date_from", "date_to"], ["kind"], ["notes"]],
+    defaults={"kind": "ferie"}, attachments=False,
+))
+
+add(Resource(
     "consultant_orders", "Ordine del consulente", "o",
     fields={
         "company_id": ("fk", "Società", "companies"),
@@ -541,7 +566,7 @@ ATTACHMENT_TYPES = tuple(n for n, r in R.items() if r.attachments)
 # Ordine di inserimento che rispetta le chiavi esterne.
 TABLE_ORDER = (
     "users", "customers", "companies", "contacts", "projects", "events", "meetings", "tasks", "subtasks",
-    "consultant_orders", "consultation_templates", "consultations",
+    "consultant_absences", "consultant_orders", "consultation_templates", "consultations",
     "changes", "change_freezes", "deadlines", "waiting_items", "inbox_items", "checklist_templates",
     "checklist_runs", "sticky_notes", "time_entries", "procedures",
 )

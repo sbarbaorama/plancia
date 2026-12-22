@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import attachments, auth, avvio, backup, crud, esterni, importer, ops, outlook, ricorrenze, rubrica, versione
+from . import attachments, auth, avvio, backup, crud, esterni, giorni, importer, ops, outlook, ricorrenze, rubrica, versione
 from .crud import Forbidden, NotFound, ValidationError
 from .db import connect, open_db
 from .schema import R, public_schema
@@ -412,6 +412,21 @@ def r_cons_from_tpl(h, conn, q, ctx):
 @route("POST", r"/api/consultations/(\d+)/template")
 def r_cons_to_tpl(h, conn, q, ctx, cid):
     return ops.template_from_consultation(conn, _int(cid), h.body().get("name"), ctx), 201
+
+
+@route("GET", r"/api/workdays")
+def r_workdays(h, conn, q, ctx):
+    """Giornate tra due date per un consulente, con i giorni esclusi (festività, chiusure, ferie)."""
+    cid = q.get("consultant_id")
+    cal = giorni.calendar_for(giorni._key(conn))
+    return giorni.detail(q.get("from"), q.get("to") or q.get("from"), _int(cid) if cid else None, cal)
+
+
+@route("GET", r"/api/holidays")
+def r_holidays(h, conn, q, ctx):
+    year = _int(q.get("year")) if q.get("year") else date.today().year
+    return {"year": year, "holidays": [{"date": d, "name": n} for d, n in giorni.holidays(year).items()],
+            "closures": ops.get_settings(conn)["closure_days"]}
 
 
 @route("GET", r"/api/consulting")

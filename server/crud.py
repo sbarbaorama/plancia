@@ -429,6 +429,10 @@ def _finalize(conn, resource, record, old=None):
             raise ValidationError("L'inizio non può essere dopo la scadenza")
         if record.get("linked_consultation_id") and old.get("kind") == "consulenza":
             raise ValidationError("Questo task è già una consulenza: non si collega a un'altra")
+    elif resource == "consultant_absences":
+        d_from, d_to = record.get("date_from", old.get("date_from")), record.get("date_to", old.get("date_to"))
+        if d_from and d_to and d_to < d_from:
+            raise ValidationError("La fine delle ferie è prima dell'inizio")
     elif resource == "consultant_orders":
         consultant = record.get("consultant_id", old.get("consultant_id"))
         company = record.get("company_id", old.get("company_id"))
@@ -559,6 +563,13 @@ def merge_companies(conn, source_id, target_id):
         return get_item(conn, "companies", target_id)
 
 
+def _calendar_changed(conn, resource):
+    """Le ferie dei consulenti cambiano le giornate delle consulenze: si rileggono."""
+    if resource in ("consultant_absences", "contacts"):
+        from . import giorni
+        giorni.load(conn)
+
+
 def create_item(conn, resource, data, ctx=LOCAL, *, internal=False):
     res = check(resource)
     if res.no_create and not internal:
@@ -584,6 +595,7 @@ def create_item(conn, resource, data, ctx=LOCAL, *, internal=False):
             ricorrenze.expand(conn, item_id)
         title = record.get(res.title, "")
         log(conn, ctx, resource, item_id, "creato", title, customer_of(conn, res, item_id))
+        _calendar_changed(conn, resource)
         item = get_item(conn, resource, item_id)
     return item
 
@@ -626,6 +638,7 @@ def update_item(conn, resource, item_id, data, ctx=LOCAL):
         if resource == "tasks":
             from . import ops  # import locale: ops usa crud
             ops.after_task_update(conn, old, record, ctx)
+        _calendar_changed(conn, resource)
         item = get_item(conn, resource, current["id"])
     return item
 
@@ -648,6 +661,7 @@ def delete_item(conn, resource, item_id, ctx=LOCAL):
         conn.execute(f"DELETE FROM {resource} WHERE id = ?", (current["id"],))
         conn.execute("DELETE FROM attachments WHERE entity_type = ? AND entity_id = ?", (resource, current["id"]))
         log(conn, ctx, resource, current["id"], "eliminato", current.get(res.title, ""), customer)
+        _calendar_changed(conn, resource)
 
 
 def _set_sm_customers(conn, contact_id, ids, is_sm, keep=False):

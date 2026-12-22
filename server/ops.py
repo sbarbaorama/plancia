@@ -44,13 +44,14 @@ SETTINGS_DEFAULTS = {
     "outlook_calendars": [],     # calendari trovati dal lettore [{"id", "name", "path", "count", "default", "selected"}]
     "outlook_folders": [],       # calendari scelti (id di Outlook); vuoto = quello predefinito
     "outlook_skipped": None,     # appuntamenti che Outlook non ha lasciato leggere
+    "closure_days": [],          # chiusure oltre alle festività nazionali: [{"date": "MM-DD" o "AAAA-MM-GG", "name"}]
 }
 SECRET_SETTINGS = ("backup_key", "backup_salt")
 THEMES = ("auto", "chiaro", "scuro", "salvia", "lavanda", "sabbia", "cobalto", "corallo", "smeraldo")
 PUBLIC_SETTINGS = ("backup_dir", "retention_days", "theme", "density", "work_hours", "day_start", "day_end",
                    "notifications", "home_extras", "weather_place", "news_topics", "news_feeds", "outlook_enabled", "outlook_days_ahead",
-                   "outlook_folders")
-JSON_SETTINGS = ("weather_place", "news_topics", "news_feeds", "outlook_calendars", "outlook_folders")
+                   "outlook_folders", "closure_days")
+JSON_SETTINGS = ("weather_place", "news_topics", "news_feeds", "outlook_calendars", "outlook_folders", "closure_days")
 
 
 def get_settings(conn):
@@ -70,6 +71,40 @@ def get_settings(conn):
         except (TypeError, ValueError):
             values[key] = SETTINGS_DEFAULTS[key]
     return values
+
+
+def _clean_closures(value):
+    """Chiusure aziendali o del patrono: righe «gg/mm Nome» (ogni anno) o «gg/mm/aaaa Nome» (una volta), anche AAAA-MM-GG."""
+    if isinstance(value, str):
+        value = [x for x in value.splitlines() if x.strip()]
+    if not isinstance(value, list) or len(value) > 100:
+        raise ValidationError("Chiusure: al massimo 100 righe")
+    out = {}
+    for item in value:
+        if isinstance(item, dict):
+            raw, name = str(item.get("date") or ""), str(item.get("name") or "")
+        else:
+            parts = str(item).strip().split(None, 1)
+            raw, name = (parts[0] if parts else ""), (parts[1] if len(parts) > 1 else "")
+        raw = raw.strip().rstrip(":-")
+        m = re.fullmatch(r"(\d{1,2})[/.](\d{1,2})(?:[/.](\d{4}))?", raw) or re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", raw) \
+            or re.fullmatch(r"(\d{2})-(\d{2})", raw)
+        if not m:
+            raise ValidationError(f"Chiusura non valida: «{raw}». Scrivi gg/mm (ogni anno) o gg/mm/aaaa")
+        g = m.groups()
+        if "-" in raw and len(g) == 3:
+            y, mo, d = int(g[0]), int(g[1]), int(g[2])
+        elif "-" in raw:
+            y, mo, d = None, int(g[0]), int(g[1])
+        else:
+            d, mo, y = int(g[0]), int(g[1]), (int(g[2]) if g[2] else None)
+        try:
+            date(y or 2024, mo, d)  # 2024: bisestile, così il 29/02 vale
+        except ValueError:
+            raise ValidationError(f"Chiusura non valida: «{raw}»")
+        key = f"{y:04d}-{mo:02d}-{d:02d}" if y else f"{mo:02d}-{d:02d}"
+        out[key] = name.strip()[:80] or "Chiusura"
+    return [{"date": k, "name": v} for k, v in sorted(out.items(), key=lambda kv: kv[0][-5:] + kv[0][:4])]
 
 
 def _clean_place(value):
@@ -225,6 +260,8 @@ def put_settings(conn, data, internal=False):
             value = 1 if value in (1, True, "1", "true") else 0
             if key == "outlook_enabled" and value and not get_settings(conn).get("outlook_since"):
                 clean["outlook_since"] = date.today().isoformat()
+        elif key == "closure_days":
+            value = json.dumps(_clean_closures(value), ensure_ascii=False)
         elif key == "outlook_folders":
             if not isinstance(value, list) or len(value) > 60 or not all(isinstance(x, str) and 0 < len(x) <= 500 for x in value):
                 raise ValidationError("Calendari di Outlook non validi")
@@ -250,6 +287,9 @@ def put_settings(conn, data, internal=False):
         for key, value in clean.items():
             conn.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                          (key, None if value is None else str(value)))
+    if "closure_days" in clean:
+        from . import giorni
+        giorni.load(conn)
     return get_settings(conn)
 
 
@@ -776,6 +816,7 @@ def consultant_summary(conn, contact_id, today=None, ctx=LOCAL):
         "orders": orders,
         "consultations": cons,
         "templates": list_items(conn, "consultation_templates", {"consultant_id": contact["id"]}, ctx),
+        "absences": list_items(conn, "consultant_absences", {"consultant_id": contact["id"]}, ctx),
         "totals": _consultant_totals(cons, today),
     }
 
@@ -809,6 +850,9 @@ def company_summary(conn, company_id, today=None, ctx=LOCAL):
         "consultants": consultants,
         "orders": orders,
         "consultations": cons,
+        "absences": sorted((a for a in list_items(conn, "consultant_absences", {}, ctx)
+                            if a["consultant_id"] in ids and (a["date_to"] or a["date_from"]) >= today),
+                           key=lambda a: a["date_from"]),
         "totals": _consultant_totals(cons, today),
     }
 

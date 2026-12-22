@@ -1,5 +1,5 @@
 // Editor specifici costruiti sopra quello generico, più le azioni comuni (timer, nuovo…).
-import { del, get, post, put } from "./api.js";
+import { del, get, post, put, qs } from "./api.js";
 import { attachmentsBox } from "./attachments.js";
 import { readRepeat, repeatOptions, repeatValue } from "./consulenti.js";
 import { contactCombo, field, openEditor, readForm } from "./form.js";
@@ -500,22 +500,25 @@ export async function openConsultationEditor(cons, { prefill = {}, onSave = chan
   const syncNext = () => { form.elements.namedItem("next_date").closest(".field").style.visibility = repeatSel.value === "data" ? "" : "hidden"; };
   repeatSel.addEventListener("change", syncNext);
   syncNext();
-  const workdays = (a, b) => {
-    if (!a) return 0;
-    let n = 0, all = 0;
-    for (let d = a; d <= (b && b >= a ? b : a) && all < 3700; d = addDays(d, 1), all++) { const wd = new Date(`${d}T12:00`).getDay(); if (wd > 0 && wd < 6) n++; }
-    return n || all;
-  };
   let lastConsultant = null;
   const syncHours = async () => {
     const cid = form.elements.namedItem("consultant_id").value;
     const person = contacts.find((c) => String(c.id) === String(cid));
     const hpd = person?.hours_per_day || 8;
-    const days = workdays(form.elements.namedItem("date_start").value, form.elements.namedItem("date_end").value);
+    const from = form.elements.namedItem("date_start").value, to = form.elements.namedItem("date_end").value;
+    // giornate lun-ven senza festività, chiusure e ferie del consulente (le calcola il server)
+    const wd = from ? await get(`/api/workdays${qs({ from, to: to && to >= from ? to : from, consultant_id: cid })}`).catch(() => ({ days: 0, excluded: [] })) : { days: 0, excluded: [] };
+    const days = wd.days;
     const hoursIn = form.elements.namedItem("hours");
     hoursIn.placeholder = `${(days * hpd).toLocaleString("it-IT")} (automatico)`;
+    const skipped = wd.excluded.filter((x) => x.kind !== "weekend");
+    const away = wd.excluded.filter((x) => x.kind === "assenza");
     clear(hoursHint, `Automatico: ${days === 1 ? "1 giornata" : `${days} giornate`} × ${hpd.toLocaleString("it-IT")} h = ${(days * hpd).toLocaleString("it-IT")} h`,
-      person ? null : " (scegli il consulente)", ". Scrivi le ore solo per una mezza giornata o una giornata non completa. ",
+      person ? null : " (scegli il consulente)",
+      skipped.length && !wd.all_off ? ` · non contano: ${skipped.map((x) => `${fmtDate(x.date)} (${x.name})`).join(", ")}` : "",
+      wd.all_off ? " · tutti giorni non lavorativi: contano lo stesso" : "",
+      ". Scrivi le ore solo per una mezza giornata o una giornata non completa. ",
+      away.length ? h("div", { style: { color: "var(--warn-ink)", fontWeight: 600 } }, `Attenzione: il consulente è in ${away[0].name} ${away.length === 1 ? `il ${fmtDate(away[0].date)}` : `${away.length} giorni`} di questa consulenza.`) : null,
       person ? h("a", { href: `#/consulenze/consulente/${person.id}`, onclick: () => closePanel() }, "Scheda del consulente (ordini e residuo)") : null);
     if (cid !== lastConsultant) {
       lastConsultant = cid;

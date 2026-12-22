@@ -91,6 +91,35 @@ export function openOrderEditor(order, { prefill = {}, onSave } = {}) {
   });
 }
 
+// ------------------------------------------------------------------ ferie
+const ABS_LABEL = { ferie: "Ferie", malattia: "Malattia", permesso: "Permesso", altro: "Assenza" };
+const absRange = (a) => (a.date_to && a.date_to !== a.date_from
+  ? `${fmtDate(a.date_from, { weekday: true })} – ${fmtDate(a.date_to, { weekday: true, year: true })}` : fmtDate(a.date_from, { weekday: true, year: true }));
+
+export function openAbsenceEditor(a, { prefill = {}, onSave } = {}) {
+  return openEditor("consultant_absences", a, {
+    prefill, onSave, wide: false, title: a?.id ? "Ferie / assenza" : "Segna ferie o assenza",
+    extra: () => h("p", { class: "hint" }, "I giorni di ferie o assenza non contano nelle ore delle consulenze del consulente; "
+      + "se una consulenza cade in quei giorni compare un avviso. Per un giorno solo lascia vuoto «Al»."),
+  });
+}
+
+/** Elenco delle ferie (prossime in alto, passate sotto) con modifica al clic. */
+export function absencesList(list, reload, { showName = false } = {}) {
+  const today = todayISO();
+  const next = list.filter((a) => (a.date_to || a.date_from) >= today).sort((a, b) => a.date_from.localeCompare(b.date_from));
+  const past = list.filter((a) => !next.includes(a)).slice(0, 5);
+  const item = (a) => h("li", { class: "item", onclick: () => openAbsenceEditor(a, { onSave: reload }), style: { cursor: "pointer" } },
+    h("div", { class: "main-col" },
+      h("div", { class: "t-title" }, showName ? `${a.consultant_name} · ` : "", absRange(a)),
+      h("div", { class: "meta" }, badge(ABS_LABEL[a.kind] || a.kind, a.kind === "ferie" ? "info" : "warn"),
+        h("span", {}, `${a.workdays} giorn${a.workdays === 1 ? "o" : "i"} lavorativ${a.workdays === 1 ? "o" : "i"}`), a.notes ? h("span", {}, a.notes) : null)));
+  return [
+    next.length ? h("ul", { class: "list compact-list" }, next.map(item)) : h("p", { class: "hint" }, "Nessuna ferie in programma."),
+    past.length ? [h("div", { class: "group-title" }, "Passate"), h("ul", { class: "list compact-list" }, past.map(item))] : null,
+  ];
+}
+
 // ------------------------------------------------------------------ modelli
 export function openTemplateEditor(tpl, { prefill = {}, onSave } = {}) {
   return openEditor("consultation_templates", tpl, {
@@ -237,7 +266,8 @@ export async function renderCompany(root, ctx, id, { openConsultation }) {
     h("td", {}, fmtDate(x.date_start, { weekday: true, year: true })), h("td", {}, x.consultant_name || ""),
     h("td", {}, x.customer_code || x.customer_name || ""), h("td", { class: "num" }, num(x.hours_effective)),
     h("td", {}, x.order_title || h("span", { class: "muted" }, "—")),
-    h("td", {}, x.status === "chiusa" ? badge("chiusa", "ok") : x.status === "in_corso" ? badge("in corso", "info") : badge("pianificata")));
+    h("td", {}, x.status === "chiusa" ? badge("chiusa", "ok") : x.status === "in_corso" ? badge("in corso", "info") : badge("pianificata"),
+      x.consultant_absence ? [" ", badge(`in ${x.consultant_absence}`, "warn")] : null));
   const table = (list) => h("div", { class: "table-wrap" }, h("table", { class: "t cons-hours" },
     h("thead", {}, h("tr", {}, ["Data", "Consulente", "Cliente", "Ore", "Contratto", "Stato"].map((t) => h("th", {}, t)))),
     h("tbody", {}, list.map(row))));
@@ -258,7 +288,10 @@ export async function renderCompany(root, ctx, id, { openConsultation }) {
           future.length ? [h("div", { class: "group-title" }, `Prossime · ${future.length}`), table(future)] : null,
           past.length ? [h("div", { class: "group-title" }, `Fatte · ${past.length}`), table(past)] : null,
           !s.consultations.length ? h("div", { class: "empty" }, "Nessuna consulenza.") : null))),
-      h("div", { class: "col-side" }, people)));
+      h("div", { class: "col-side" }, people,
+        card("Ferie in programma", h("div", { class: "card-body" }, absencesList(s.absences || [], reload, { showName: true })),
+          { actions: s.consultants.length ? h("button", { class: "btn btn-sm", type: "button", onclick: (e) => popMenu(e.currentTarget,
+            s.consultants.map((c) => [`Ferie di ${c.name}`, "plus", () => openAbsenceEditor(null, { prefill: { consultant_id: c.id }, onSave: reload })])) }, icon("plus"), "Segna ferie") : null }))));
 }
 
 // ------------------------------------------------------------------ scheda del consulente
@@ -280,7 +313,7 @@ export async function renderConsultant(root, ctx, id, { openConsultation }) {
     } },
       h("label", { class: "field", style: { maxWidth: "200px" } }, "Ore per giornata", hpd),
       h("button", { class: "btn btn-sm", type: "submit" }, "Salva")),
-    h("p", { class: "hint" }, "Le ore di ogni consulenza sono le giornate (lun-ven) × queste ore. Per una mezza giornata o una giornata non completa scrivi le ore nella consulenza.")));
+    h("p", { class: "hint" }, "Le ore di ogni consulenza sono le giornate (lun-ven, senza festività, chiusure e ferie) × queste ore. Per una mezza giornata o una giornata non completa scrivi le ore nella consulenza.")));
 
   const orders = card("Ordini e contratti", h("div", { class: "card-body stack" },
     s.orders.length ? s.orders.map((o) => orderBlock(o, reload, { me: c.id }))
@@ -304,7 +337,8 @@ export async function renderConsultant(root, ctx, id, { openConsultation }) {
     h("td", { class: "num" }, num(x.days, 0)),
     h("td", { class: "num", title: x.hours !== null ? "Ore scritte a mano" : `${x.days} giornate × ${num(x.consultant_hours_per_day)} h` }, x.hours !== null ? h("b", {}, num(x.hours)) : num(x.hours_effective)),
     h("td", {}, x.order_title || h("span", { class: "muted" }, "—")),
-    h("td", {}, x.status === "chiusa" ? badge("chiusa", "ok") : x.status === "in_corso" ? badge("in corso", "info") : badge("pianificata")));
+    h("td", {}, x.status === "chiusa" ? badge("chiusa", "ok") : x.status === "in_corso" ? badge("in corso", "info") : badge("pianificata"),
+      x.consultant_absence ? [" ", badge(`in ${x.consultant_absence}`, "warn")] : null));
   const table = (list) => h("div", { class: "table-wrap" }, h("table", { class: "t cons-hours" },
     h("thead", {}, h("tr", {}, ["Data", "Titolo", "Cliente", "Gg", "Ore", "Ordine", "Stato"].map((t) => h("th", {}, t)))),
     h("tbody", {}, list.map(row))));
@@ -325,5 +359,8 @@ export async function renderConsultant(root, ctx, id, { openConsultation }) {
           future.length ? [h("div", { class: "group-title" }, `Prossime · ${future.length}`), table(future)] : null,
           past.length ? [h("div", { class: "group-title" }, `Fatte · ${past.length}`), table(past)] : null,
           !s.consultations.length ? h("div", { class: "empty" }, "Nessuna consulenza.") : null))),
-      h("div", { class: "col-side" }, dati, tpls)));
+      h("div", { class: "col-side" }, dati,
+        card("Ferie e assenze", h("div", { class: "card-body" }, absencesList(s.absences || [], reload)),
+          { actions: h("button", { class: "btn btn-sm", type: "button", onclick: () => openAbsenceEditor(null, { prefill: { consultant_id: c.id }, onSave: reload }) }, icon("plus"), "Segna ferie") }),
+        tpls)));
 }

@@ -28,6 +28,7 @@ export async function render(root, ctx) {
   const tile = (c) => h("article", { class: "card card-pad", style: { display: "flex", flexDirection: "column", gap: "8px", cursor: "pointer" }, onclick: () => openConsultationEditor(c, { onSave: reload }) },
     h("div", { class: "row" }, h("b", { style: { flex: 1 } }, fmtDate(c.date_start, { weekday: true }), c.date_end && c.date_end !== c.date_start ? ` – ${fmtDate(c.date_end)}` : ""),
       c.outlook_state === "sparito" ? badge("non più in Outlook", "warn") : c.outlook_state === "annullato" ? badge("annullata in Outlook", "danger") : c.outlook_key ? badge("Outlook", "info") : null,
+      c.consultant_absence ? badge(`consulente in ${c.consultant_absence}`, "warn") : null,
       c.status === "chiusa" ? badge("chiusa", "ok") : c.status === "in_corso" ? badge("in corso", "info") : badge("pianificata")),
     h("div", { style: { fontWeight: 600 } }, c.consultant_name || "Consulente?"),
     c.next_mode && c.next_mode !== "nessuna" ? h("div", { class: "small muted" }, `↻ prossima: ${repeatText(c)}`) : null,
