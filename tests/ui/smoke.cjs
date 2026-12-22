@@ -564,6 +564,41 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     assert((await page.textContent('.order-row:has-text("Contratto Gamma")')).includes("di cui sue: 4 h"), "manca la parte del consulente");
   });
 
+  await check("Ferie, festività e colore delle procedure", async () => {
+    const y = new Date().getFullYear() + 1;
+    const ugo = await api("POST", "/api/contacts", { name: "Ugo Grigi", is_consultant: true, hours_per_day: 8 });
+    const c = await api("POST", "/api/consultations", { consultant_id: ugo.id, date_start: `${y}-12-21`, date_end: `${y}-12-27` });
+    const natale = new Date(`${y}-12-25T12:00`).getDay(), stefano = new Date(`${y}-12-26T12:00`).getDay();
+    const feste = [natale, stefano].filter((d) => d > 0 && d < 6).length;
+    assert(c.days === 5 - feste, `giornate con Natale: ${c.days}`);
+    await page.goto(`${BASE}/#/consulenze/consulente/${ugo.id}`);
+    await page.waitForSelector('button:has-text("Segna ferie")', { timeout: 10000 });
+    await click('button:has-text("Segna ferie")');
+    await page.waitForSelector("#panel.open #f-date_from");
+    await page.fill("#f-date_from", `${y}-12-21`); await page.fill("#f-date_to", `${y}-12-22`);
+    await click('#panel button[type="submit"]'); await page.waitForTimeout(700);
+    const after = await api("GET", `/api/consultations/${c.id}`);
+    assert(after.days === 3 - feste && after.consultant_absence === "ferie", JSON.stringify([after.days, after.consultant_absence]));
+    await page.waitForSelector('main :text("in ferie")', { timeout: 10000 });
+    // festività e chiusure in Impostazioni
+    await go("#/impostazioni");
+    await page.waitForSelector('main :text("Festività e chiusure")');
+    await page.fill('textarea[aria-label="Chiusure in più"]', "21/05 San Zeno");
+    await click('button:has-text("Salva le chiusure")'); await page.waitForTimeout(600);
+    assert(JSON.stringify((await api("GET", "/api/settings")).closure_days) === '[{"date":"05-21","name":"San Zeno"}]', "chiusura non salvata");
+    // colore di una procedura
+    await go("#/procedure");
+    await click('.page-head button:has-text("Nuova procedura")');
+    await page.waitForSelector("#panel.open #f-title");
+    await page.fill("#f-title", "Procedura rossa");
+    await click('#panel button[aria-label="Rosso"]');
+    await click('#panel button[type="submit"]'); await page.waitForTimeout(800);
+    const pr = (await api("GET", "/api/procedures")).find((x) => x.title === "Procedura rossa");
+    assert(pr && pr.color === "rosso", JSON.stringify(pr && pr.color));
+    await go("#/procedure");
+    await page.waitForSelector('.chips-filter[aria-label="Colore"]');
+  });
+
   await check("Outlook: appuntamenti nel Calendario e in Oggi, consulenza dal modello", async () => {
     await api("PUT", "/api/settings", { outlook_enabled: true });
     const marco = await api("POST", "/api/contacts", { name: "Marco Gialli", is_consultant: true });

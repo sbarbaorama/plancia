@@ -79,7 +79,7 @@ export async function render(root, ctx) {
         card("Carattere dei documenti", h("div", { class: "card-body stack" },
           h("p", { class: "hint" }, "Tipo e dimensione del testo nei campi e nella stampa. La scelta vale su questo PC; si cambia anche dal pulsante «Aa» dentro verbali, consulenze e procedure."),
           FONT_AREAS.map(([k, l]) => h("div", { class: "stack", style: { gap: "4px" } }, h("b", { class: "small" }, l), fontControls(k))))),
-        card("Giornata", dayForm), notif, await companiesCard(reload), backupCard(s, reload)),
+        card("Giornata", dayForm), await holidaysCard(s, save, reload), notif, await companiesCard(reload), backupCard(s, reload)),
       h("div", { class: "col-side" }, versionCard(), outlookCard(s, reload), extrasSettings(s, reload), data,
         card("Scorciatoie", h("div", { class: "card-body small stack", style: { gap: "6px" } },
           h("div", {}, h("kbd", {}, "Ctrl K"), " palette: cerca, vai a, crea («task @SIGLA titolo ven»)"),
@@ -121,4 +121,25 @@ async function companiesCard(reload) {
       !c.contacts_count ? h("button", { class: "icon-btn", type: "button", "aria-label": `Togli ${c.name}`, onclick: () => remove(c) }, icon("trash")) : null)))
       : h("div", { class: "muted small" }, "Nessuna azienda. Si aggiungono dal campo «Azienda» dei contatti."),
     h("div", {}, h("button", { class: "btn btn-sm", type: "button", onclick: () => openEditor("companies", null, { title: "Nuova azienda", onSave: done }) }, icon("plus"), "Azienda"))));
+}
+
+/** Festività nazionali (fisse) e chiusure in più: non contano nelle ore delle consulenze. */
+async function holidaysCard(s, save, reload) {
+  const year = new Date().getFullYear();
+  const [cur, next] = await Promise.all([get(`/api/holidays?year=${year}`), get(`/api/holidays?year=${year + 1}`)]).catch(() => [null, null]);
+  const asLine = (c) => {
+    const p = c.date.split("-");
+    return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]} ${c.name}` : `${p[1]}/${p[0]} ${c.name}`;
+  };
+  const ta = h("textarea", { rows: 4, value: (s.closure_days || []).map(asLine).join("\n"), placeholder: "21/05 San Zeno (patrono)\n24/12/2026 Chiusura aziendale",
+    "aria-label": "Chiusure in più", style: { width: "100%" } });
+  const list = (d) => d ? h("div", { class: "small", style: { columns: 2, columnGap: "16px" } },
+    d.holidays.map((x) => h("div", {}, h("b", {}, `${fmtDate(x.date, { weekday: true })} `), x.name))) : null;
+  return card("Festività e chiusure", h("div", { class: "card-body stack" },
+    h("p", { class: "hint", style: { marginTop: 0 } }, "Nelle ore delle consulenze non contano sabato, domenica, le festività nazionali "
+      + "e le chiusure scritte qui sotto (oltre alle ferie segnate nella scheda di ogni consulente). Se una consulenza cade tutta in un giorno festivo, conta lo stesso."),
+    h("details", {}, h("summary", { class: "small" }, `Festività nazionali ${year} e ${year + 1}`),
+      h("div", { class: "stack", style: { marginTop: "8px" } }, h("b", { class: "small" }, String(year)), list(cur), h("b", { class: "small" }, String(year + 1)), list(next))),
+    h("label", { class: "field" }, "Chiusure in più (una per riga: gg/mm ogni anno, gg/mm/aaaa una volta sola, poi il nome)", ta),
+    h("div", {}, h("button", { class: "btn btn-sm", type: "button", onclick: async () => { await save({ closure_days: ta.value }, "Chiusure salvate"); reload(); } }, "Salva le chiusure"))));
 }
